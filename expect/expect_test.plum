@@ -118,6 +118,13 @@ branch test_to_be_a() {
     has(failure(() => {
         expect.that(1.5).to_be_a("int")
     }), "expected an int, got a float: 1.5")
+    expect.that(2.0).to_be_a("float")
+    expect.that(1e20).to_be_a("float")
+    expect.that(0.0 / 0.0).to_be_a("float")
+    expect.that(9007199254740993).to_be_a("int")
+    has(failure(() => {
+        expect.that(1).to_be_a("str")
+    }), "expected a str, got an int: 1")
 }
 
 branch test_comparisons() {

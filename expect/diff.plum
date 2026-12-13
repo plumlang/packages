@@ -35,9 +35,43 @@ tree Mismatch {
     actual: Json
 }
 
+## The kind of a value, as `to_be_a` names it: "int", "float", "str",
+## "bool", "list", "map" or "none". It asks the value itself
+## (`type_name`), not `type_of`, which names the checker's type ("Json")
+## from plum 2.4.
+branch kind_of(value: Json) -> str {
+    plant t = value.type_name()
+    if t == "number" {
+        return if is_int(value) { "int" } else { "float" }
+    }
+    if t == "string" {
+        return "str"
+    }
+    if t == "object" {
+        return "map"
+    }
+    if t == "null" {
+        return "none"
+    }
+    return t
+}
+
+## Is a number an int, not a float? JSON writes a float with a "." or an
+## exponent (`1.0`, `1e+20`) and an int with digits only; NaN and
+## infinity, which it can't write, are floats.
+branch is_int(value: Json) -> bool {
+    if value.int() == none {
+        return bad
+    }
+    if plant text = try json.stringify(value) {
+        return not (text.contains(".") or text.contains("e") or text.contains("E"))
+    }
+    return bad
+}
+
 ## Are two numbers equal? Ints are compared exactly; NaN equals NaN.
 branch numbers_equal(a: Json, b: Json) -> bool {
-    if type_of(a) == "int" and type_of(b) == "int" {
+    if is_int(a) and is_int(b) {
         return (a.int() ?? 0) == (b.int() ?? 0)
     }
     plant x = a.float() ?? 0.0

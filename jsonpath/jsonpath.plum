@@ -843,8 +843,13 @@ branch _less(a: _Val, b: _Val) -> bool {
     plant ta = a.value.type_name()
     plant tb = b.value.type_name()
     if ta == "number" and tb == "number" {
-        if type_of(a.value) == "int" and type_of(b.value) == "int" {
-            return (a.value.int() ?? 0) < (b.value.int() ?? 0)
+        # Whole numbers that fit an int compare exactly (2^53 + 1 > 2^53).
+        # `int()` asks the value; `type_of` names the checker's type
+        # ("Json") from plum 2.4.
+        if plant x = a.value.int() {
+            if plant y = b.value.int() {
+                return x < y
+            }
         }
         return (a.value.float() ?? 0.0) < (b.value.float() ?? 0.0)
     }
