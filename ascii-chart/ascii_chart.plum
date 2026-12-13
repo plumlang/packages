@@ -1,0 +1,216 @@
+## ascii_chart: line charts and sparklines for the terminal.
+##
+## ```plum
+## seed ascii_chart
+## drop(ascii_chart.sparkline([1.0, 5.0, 22.0, 13.0, 5.0]))   # ▁▂█▅▂
+## drop(ascii_chart.line([1.0, 3.0, 2.0, 5.0, 4.0], height: 4))
+## ```
+##
+## Values are floats; `from_ints` turns a `list[int]` into one. A NAN in
+## a series is a gap: nothing is drawn for it.
+
+seed math
+
+## The bars of a sparkline, lowest first.
+root BARS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+
+## A `list[int]` as a `list[float]`, for the charts.
+branch from_ints(values: list[int]) -> list[float] {
+    plant out: list[float] = []
+    for v in values {
+        out.push(float(v))
+    }
+    return out
+}
+
+# The smallest and largest of the values that aren't NAN, after checking
+# that none is infinite and at least one is a number.
+tree _Range {
+    low: float = 0.0
+    high: float = 0.0
+    found: bool = bad
+
+    branch take(values: list[float], who: str) {
+        for v in values {
+            if math.is_nan(v) {
+                continue
+            }
+            if not math.is_finite(v) {
+                throw ValueError("ascii_chart.{who}: {v} can't be charted: values must be finite (NAN is a gap)")
+            }
+            if not self.found or v < self.low {
+                self.low = v
+            }
+            if not self.found or v > self.high {
+                self.high = v
+            }
+            self.found = good
+        }
+    }
+}
+
+## A sparkline: one bar character per value, from "▁" for the lowest to
+## "█" for the highest. Equal values all give the middle bar "▄"; a NAN
+## gives a space. `low` and `high` fix the scale (say 0 to 100), so
+## sparklines of different data compare; values outside it are clamped.
+## A `ValueError` for an empty list, one with no numbers, or an infinite
+## value.
+branch sparkline(values: list[float], low: float? = none, high: float? = none) -> str {
+    if len(values) == 0 {
+        throw ValueError("ascii_chart.sparkline: there are no values")
+    }
+    plant r = _Range()
+    r.take(values, "sparkline")
+    if not r.found {
+        throw ValueError("ascii_chart.sparkline: every value is NAN")
+    }
+    plant lo = low ?? r.low
+    plant hi = high ?? r.high
+    if hi < lo {
+        throw ValueError("ascii_chart.sparkline: high {hi} is below low {lo}")
+    }
+    plant out = ""
+    for v in values {
+        if math.is_nan(v) {
+            out += " "
+        } else if hi == lo {
+            out += BARS[3]
+        } else {
+            plant i = math.floor((math.clamp(v, lo, hi) - lo) / (hi - lo) * 7.0 + 0.5)
+            out += BARS[i]
+        }
+    }
+    return out
+}
+
+## A line chart of `series`, one column per value, `height` rows of text
+## for the span from the lowest to the highest value (and one more), with
+## the values on a y axis at the left, written with `decimals` decimals.
+## `low` and `high` widen the axis to include them (to start it at 0,
+## say). A flat series is drawn as one line. A `ValueError` for an empty
+## series, one with no numbers, an infinite value, or a height below 1.
+branch line(series: list[float], height: int = 10, decimals: int = 2, low: float? = none, high: float? = none) -> str {
+    return lines([series], height: height, decimals: decimals, low: low, high: high)
+}
+
+## A line chart of several series on the same axes (see `line`), drawn in
+## order, so a later series is on top where they cross. They may differ
+## in length.
+branch lines(series: list[list[float]], height: int = 10, decimals: int = 2, low: float? = none, high: float? = none) -> str {
+    if height < 1 {
+        throw ValueError("ascii_chart.line: height {height} must be at least 1")
+    }
+    if decimals < 0 or decimals > 20 {
+        throw ValueError("ascii_chart.line: decimals {decimals} must be from 0 to 20")
+    }
+    plant r = _Range()
+    plant width = 0
+    for s in series {
+        r.take(s, "line")
+        if len(s) > width {
+            width = len(s)
+        }
+    }
+    if width == 0 {
+        throw ValueError("ascii_chart.line: there are no values")
+    }
+    if not r.found {
+        throw ValueError("ascii_chart.line: every value is NAN")
+    }
+    plant lo = r.low
+    plant hi = r.high
+    if plant l = low {
+        if l < lo {
+            lo = l
+        }
+    }
+    if plant h = high {
+        if h > hi {
+            hi = h
+        }
+    }
+    plant rows = if hi == lo { 0 } else { height }
+
+    # The grid: row 0 is the top.
+    plant blank: list[str] = []
+    for x in 0..width {
+        blank.push(" ")
+    }
+    plant grid: list[list[str]] = []
+    for y in 0..=rows {
+        grid.push(blank)
+    }
+    for s in series {
+        for x in 0..len(s) {
+            if math.is_nan(s[x]) {
+                continue
+            }
+            plant y0 = _level(s[x], lo, hi, rows)
+            plant next = if x + 1 < len(s) { s[x + 1] } else { math.INF }
+            if x + 1 >= len(s) or math.is_nan(next) {
+                # The last point, or one before a gap: a stub of line.
+                grid[rows - y0][x] = "─"
+                continue
+            }
+            plant y1 = _level(next, lo, hi, rows)
+            if y0 == y1 {
+                grid[rows - y0][x] = "─"
+            } else {
+                grid[rows - y1][x] = if y0 > y1 { "╰" } else { "╭" }
+                grid[rows - y0][x] = if y0 > y1 { "╮" } else { "╯" }
+                plant from = if y0 < y1 { y0 } else { y1 }
+                plant to = if y0 < y1 { y1 } else { y0 }
+                for y in from + 1..to {
+                    grid[rows - y][x] = "│"
+                }
+            }
+        }
+    }
+
+    # The axis: a label for every row.
+    plant labels: list[str] = []
+    plant label_width = 0
+    for y in 0..=rows {
+        plant value = if rows == 0 { hi } else { hi - float(y) * (hi - lo) / float(rows) }
+        plant label = _format(value, decimals)
+        labels.push(label)
+        if len(label) > label_width {
+            label_width = len(label)
+        }
+    }
+    plant out = ""
+    for y in 0..=rows {
+        out += labels[y].pad_start(label_width) + " ┤" + grid[y].join("").trim_end() + "\n"
+    }
+    return out
+}
+
+# The row of a value, 0 at `lo` to `rows` at `hi`.
+branch _level(v: float, lo: float, hi: float, rows: int) -> int {
+    if rows == 0 {
+        return 0
+    }
+    return math.floor((v - lo) / (hi - lo) * float(rows) + 0.5)
+}
+
+# The value with that many decimals, rounded half away from zero; no
+# "-0.00" on the axis. (2.3.0 can't take a precision from a variable.)
+branch _format(value: float, decimals: int) -> str {
+    plant scale = 1
+    for i in 0..decimals {
+        scale *= 10
+    }
+    plant scaled = math.abs(value) * float(scale)
+    if scaled >= 9.0e18 {
+        return str(value)
+    }
+    plant n = math.floor(scaled + 0.5)
+    plant text = str(n // scale)
+    if decimals > 0 {
+        text += "." + str(n % scale).pad_start(decimals, "0")
+    }
+    if value < 0.0 and n != 0 {
+        return "-" + text
+    }
+    return text
+}

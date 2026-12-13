@@ -15,6 +15,7 @@ plum add slugify
 | Package | What it does |
 |---|---|
 | [ansi](ansi/) | Terminal colours and styles with ANSI escape codes: 16, 256 and true colours, bold and friends, `NO_COLOR` and `FORCE_COLOR`, strip and visible width. |
+| [ascii-chart](ascii-chart/) | Line charts with a labelled y axis (one or several series, NAN as a gap) and sparklines, in the terminal from lists of numbers. |
 | [base32](base32/) | Base32 encoding (RFC 4648): the standard and extended hex alphabets, and Crockford's for bytes and numbers. |
 | [base58](base58/) | Base58 and Base58Check encoding in the Bitcoin, Flickr and Ripple alphabets. |
 | [bloom-filter](bloom-filter/) | Bloom filters: sized from expected items and false-positive rate, SHA-256 double hashing, union and intersection, and a text form to save and load. |
@@ -46,6 +47,7 @@ plum add slugify
 | [mustache](mustache/) | Mustache templates: escaped and raw variables, sections, inverted sections, comments, partials and set delimiters, passing the official spec's cases. |
 | [progress](progress/) | Progress bars and spinners for terminals, with rate and time left; plain milestone lines when the output isn't a terminal. |
 | [prompt](prompt/) | Ask questions on the terminal: text with defaults and validation, yes/no, a choice from a list, several choices, numbers in a range; asks again on a bad answer. |
+| [qrcode](qrcode/) | QR codes in byte mode: all four error-correction levels, versions 1 to 40, standard mask selection, rendered as terminal text (full or half blocks) or SVG. |
 | [quickcheck](quickcheck/) | Property-based testing for `plum test`: generators for ints, floats, strings, lists and records, shrinking of failing cases, reproducible seeds. |
 | [rate-limit](rate-limit/) | Token-bucket rate limiting per key (client address, API key, user), with `net.http` middleware that answers 429 with `Retry-After` and `RateLimit` headers. |
 | [retry](retry/) | Retry a failing call with exponential backoff and jitter: max attempts, max delay, a time budget, which errors to retry, and a hook for logging. |
