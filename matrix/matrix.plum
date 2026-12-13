@@ -1,0 +1,595 @@
+## matrix: dense matrices of floats, and vectors as `list[float]`.
+##
+## ```plum
+## seed matrix
+## plant a = matrix.from_rows([[2, 1], [1, 3]])
+## drop(a.determinant())             # 5.0
+## drop(a.solve([3, 5]))             # [0.8, 1.4]
+## drop(a * a.inverse())             # the identity, give or take rounding
+## ```
+##
+## `+`, `-` and `*` work on matrices; `==` is exact, `approx_equals`
+## allows for rounding. Sizes that don't fit throw a `ValueError` that
+## gives them.
+
+seed math
+
+## The tolerance `approx_equals` uses by default.
+root EPSILON = 0.000000001
+
+## A dense matrix of floats with `rows` rows and `cols` columns, stored row
+## by row. Make one with `Matrix(rows, cols)` (all zeros),
+## `Matrix(rows, cols, data)`, `from_rows`,
+## `identity`, `filled`, `diagonal`, `column` or `row_vector`.
+tree Matrix {
+    _rows: int = 0
+    _cols: int = 0
+    _data: list[float] = []
+
+    ## A `rows` by `cols` matrix (both at least 1): of zeros, or of
+    ## `data`, its `rows * cols` entries row by row.
+    branch init(rows: int, cols: int, data: list[float] = []) {
+        if rows < 1 or cols < 1 {
+            throw ValueError("Matrix: a matrix needs at least 1 row and 1 column, not {rows}x{cols}")
+        }
+        self._rows = rows
+        self._cols = cols
+        if len(data) == 0 {
+            plant zeros: list[float] = []
+            for _i in 0..rows * cols {
+                zeros.push(0.0)
+            }
+            self._data = zeros
+        } else if len(data) == rows * cols {
+            self._data = data
+        } else {
+            throw ValueError("Matrix: a {rows}x{cols} matrix needs {rows * cols} entries, not {len(data)}")
+        }
+    }
+
+    ## The number of rows.
+    branch rows() -> int => self._rows
+
+    ## The number of columns.
+    branch cols() -> int => self._cols
+
+    ## The entry at row `i`, column `j` (from 0); `IndexError` outside.
+    branch get(i: int, j: int) -> float {
+        self._check(i, j)
+        return self._data[i * self._cols + j]
+    }
+
+    ## Change the entry at row `i`, column `j` (from 0); `IndexError` outside.
+    branch set(i: int, j: int, value: float) {
+        self._check(i, j)
+        self._data[i * self._cols + j] = value
+    }
+
+    ## Row `i` as a vector.
+    branch row(i: int) -> list[float] {
+        self._check(i, 0)
+        return self._data[i * self._cols..(i + 1) * self._cols]
+    }
+
+    ## Column `j` as a vector.
+    branch col(j: int) -> list[float] {
+        self._check(0, j)
+        plant out: list[float] = []
+        for i in 0..self._rows {
+            out.push(self._data[i * self._cols + j])
+        }
+        return out
+    }
+
+    ## Every row, as a list of vectors.
+    branch to_rows() -> list[list[float]] {
+        plant out: list[list[float]] = []
+        for i in 0..self._rows {
+            out.push(self.row(i))
+        }
+        return out
+    }
+
+    ## The size as text, like "2x3".
+    branch shape() -> str => "{self._rows}x{self._cols}"
+
+    ## Does it have as many rows as columns?
+    branch is_square() -> bool => self._rows == self._cols
+
+    ## A copy, which can be changed without changing this one.
+    branch copy() -> Matrix => _make(self._rows, self._cols, self._data)
+
+    ## The sum, entry by entry (also `a + b`); the sizes must match.
+    branch plus(other: Matrix) -> Matrix {
+        self._same_shape(other, "add")
+        plant out: list[float] = []
+        for k, v in self._data.enumerate() {
+            out.push(v + other._data[k])
+        }
+        return _make(self._rows, self._cols, out)
+    }
+
+    ## The difference, entry by entry (also `a - b`); the sizes must match.
+    branch minus(other: Matrix) -> Matrix {
+        self._same_shape(other, "subtract")
+        plant out: list[float] = []
+        for k, v in self._data.enumerate() {
+            out.push(v - other._data[k])
+        }
+        return _make(self._rows, self._cols, out)
+    }
+
+    ## Every entry negated (also `-a`).
+    branch negate() -> Matrix => self.scale(-1.0)
+
+    ## Every entry times `k`.
+    branch scale(k: float) -> Matrix => _make(self._rows, self._cols, self._data.map((v) => v * k))
+
+    ## `f` applied to every entry.
+    branch map(f: (float) -> float) -> Matrix => _make(self._rows, self._cols, self._data.map(f))
+
+    ## The matrix product (also `a * b`): this matrix's columns must be as
+    ## many as `other`'s rows.
+    branch times(other: Matrix) -> Matrix {
+        if self._cols != other._rows {
+            throw ValueError("matrix: can't multiply {self.shape()} by {other.shape()}: the first needs as many columns as the second has rows")
+        }
+        plant n = self._rows
+        plant m = other._cols
+        plant inner = self._cols
+        plant out: list[float] = []
+        for i in 0..n {
+            for j in 0..m {
+                plant sum = 0.0
+                for k in 0..inner {
+                    sum += self._data[i * inner + k] * other._data[k * m + j]
+                }
+                out.push(sum)
+            }
+        }
+        return _make(n, m, out)
+    }
+
+    ## The matrix times the vector `v` (as a column): a vector with one
+    ## entry per row. `v` needs one entry per column.
+    branch apply(v: list[float]) -> list[float] {
+        if len(v) != self._cols {
+            throw ValueError("matrix: can't multiply {self.shape()} by a vector of {len(v)}: it needs {self._cols} entries")
+        }
+        plant out: list[float] = []
+        for i in 0..self._rows {
+            plant sum = 0.0
+            for j in 0..self._cols {
+                sum += self._data[i * self._cols + j] * v[j]
+            }
+            out.push(sum)
+        }
+        return out
+    }
+
+    ## Rows and columns swapped.
+    branch transpose() -> Matrix {
+        plant out: list[float] = []
+        for j in 0..self._cols {
+            for i in 0..self._rows {
+                out.push(self._data[i * self._cols + j])
+            }
+        }
+        return _make(self._cols, self._rows, out)
+    }
+
+    ## The sum of the diagonal; square matrices only.
+    branch trace() -> float {
+        self._need_square("trace")
+        plant sum = 0.0
+        for i in 0..self._rows {
+            sum += self._data[i * self._cols + i]
+        }
+        return sum
+    }
+
+    ## The determinant, by elimination with partial pivoting; square
+    ## matrices only.
+    branch determinant() -> float {
+        self._need_square("determinant")
+        plant n = self._rows
+        plant a = self._data
+        plant det = 1.0
+        for c in 0..n {
+            plant p = _pivot(a, n, n, c, c)
+            if a[p * n + c] == 0.0 {
+                return 0.0
+            }
+            if p != c {
+                a = _swap_rows(a, n, p, c)
+                det = -det
+            }
+            plant pv = a[c * n + c]
+            det *= pv
+            for r in c + 1..n {
+                plant f = a[r * n + c] / pv
+                if f != 0.0 {
+                    for k in c..n {
+                        a[r * n + k] -= f * a[c * n + k]
+                    }
+                }
+            }
+        }
+        return det
+    }
+
+    ## The inverse, by Gauss-Jordan elimination with partial pivoting.
+    ## `ValueError` if the matrix isn't square or is singular (has no
+    ## inverse, within rounding).
+    branch inverse() -> Matrix {
+        self._need_square("inverse")
+        plant n = self._rows
+        return _make(n, n, _gauss_jordan(self._data, n, identity(n)._data, n, "invert"))
+    }
+
+    ## The vector `x` with `self.apply(x) == b`, for a square, non-singular
+    ## matrix; `ValueError` otherwise or if `b` has the wrong length.
+    branch solve(b: list[float]) -> list[float] {
+        self._need_square("solve")
+        if len(b) != self._rows {
+            throw ValueError("matrix: can't solve {self.shape()} with a vector of {len(b)}: it needs {self._rows} entries")
+        }
+        return _gauss_jordan(self._data, self._rows, b, 1, "solve")
+    }
+
+    ## The matrix `X` with `self * X == b`, solving for every column of
+    ## `b` at once; `b` needs as many rows as this matrix.
+    branch solve_matrix(b: Matrix) -> Matrix {
+        self._need_square("solve")
+        if b._rows != self._rows {
+            throw ValueError("matrix: can't solve {self.shape()} with a {b.shape()} right-hand side: it needs {self._rows} rows")
+        }
+        return _make(b._rows, b._cols, _gauss_jordan(self._data, self._rows, b._data, b._cols, "solve"))
+    }
+
+    ## The rank: how many rows are linearly independent (within rounding).
+    branch rank() -> int {
+        plant a = self._data
+        plant rows = self._rows
+        plant cols = self._cols
+        plant tol = _tolerance(a, math.max(rows, cols))
+        plant r = 0
+        for c in 0..cols {
+            if r == rows {
+                break
+            }
+            plant p = _pivot(a, rows, cols, r, c)
+            if math.abs(a[p * cols + c]) <= tol {
+                continue
+            }
+            a = _swap_rows(a, cols, p, r)
+            for i in r + 1..rows {
+                plant f = a[i * cols + c] / a[r * cols + c]
+                for k in c..cols {
+                    a[i * cols + k] -= f * a[r * cols + k]
+                }
+            }
+            r += 1
+        }
+        return r
+    }
+
+    ## The matrix multiplied by itself `n` times (`n` at least 0; 0 gives
+    ## the identity); square matrices only.
+    branch power(n: int) -> Matrix {
+        self._need_square("power")
+        if n < 0 {
+            throw ValueError("matrix: power needs n of 0 or more, not {n}; use inverse() for negative powers")
+        }
+        plant result = identity(self._rows)
+        plant base = self.copy()
+        plant e = n
+        while e > 0 {
+            if e % 2 == 1 {
+                result = result * base
+            }
+            e = e // 2
+            if e > 0 {
+                base = base * base
+            }
+        }
+        return result
+    }
+
+    ## Is it square and equal to its transpose, within `tolerance`?
+    branch is_symmetric(tolerance: float = EPSILON) -> bool {
+        if not self.is_square() {
+            return bad
+        }
+        return self.approx_equals(self.transpose(), tolerance)
+    }
+
+    ## Same size, and every entry within `tolerance` of the other's?
+    branch approx_equals(other: Matrix, tolerance: float = EPSILON) -> bool {
+        if self._rows != other._rows or self._cols != other._cols {
+            return bad
+        }
+        for k, v in self._data.enumerate() {
+            if math.abs(v - other._data[k]) > tolerance {
+                return bad
+            }
+        }
+        return good
+    }
+
+    ## Same size and exactly the same entries (also `a == b`).
+    branch equals(other: Matrix) -> bool => self._rows == other._rows and self._cols == other._cols and self._data == other._data
+
+    ## The rows on lines of their own, each entry rounded to `digits`
+    ## decimals (halves away from zero, as `math.round`), in right-aligned
+    ## columns: `[1.00, 2.00]` above `[3.00, 4.00]`.
+    branch format(digits: int = 2) -> str {
+        plant cells: list[str] = self._data.map((v) => _fixed(v, digits))
+        plant widths: list[int] = []
+        for j in 0..self._cols {
+            plant w = 0
+            for i in 0..self._rows {
+                w = math.max(w, len(cells[i * self._cols + j]))
+            }
+            widths.push(w)
+        }
+        plant lines: list[str] = []
+        for i in 0..self._rows {
+            plant parts: list[str] = []
+            for j in 0..self._cols {
+                parts.push(cells[i * self._cols + j].pad_start(widths[j]))
+            }
+            lines.push("[" + parts.join(", ") + "]")
+        }
+        return lines.join("\n")
+    }
+
+    ## The matrix as its rows, like `[[1.0, 2.0], [3.0, 4.0]]`.
+    branch to_str() -> str => str(self.to_rows())
+
+    branch _check(i: int, j: int) {
+        if i < 0 or i >= self._rows or j < 0 or j >= self._cols {
+            throw IndexError("matrix: ({i}, {j}) is outside a {self.shape()} matrix")
+        }
+    }
+
+    branch _need_square(what: str) {
+        if self._rows != self._cols {
+            throw ValueError("matrix: {what} needs a square matrix, not {self.shape()}")
+        }
+    }
+
+    branch _same_shape(other: Matrix, what: str) {
+        if self._rows != other._rows or self._cols != other._cols {
+            throw ValueError("matrix: can't {what} {self.shape()} and {other.shape()}: the sizes must match")
+        }
+    }
+}
+
+## A matrix from its rows, which must all have the same length (at least
+## 1); `ValueError` otherwise. Whole numbers may be written as ints.
+branch from_rows(rows: list[list[float]]) -> Matrix {
+    if len(rows) == 0 {
+        throw ValueError("matrix.from_rows: there are no rows")
+    }
+    plant cols = len(rows[0])
+    if cols == 0 {
+        throw ValueError("matrix.from_rows: the rows are empty")
+    }
+    plant data: list[float] = []
+    for i, r in rows.enumerate() {
+        if len(r) != cols {
+            throw ValueError("matrix.from_rows: row {i} has {len(r)} entries, but row 0 has {cols}")
+        }
+        for v in r {
+            data.push(v)
+        }
+    }
+    return _make(len(rows), cols, data)
+}
+
+## A `rows` by `cols` matrix with every entry `value`.
+branch filled(rows: int, cols: int, value: float) -> Matrix {
+    plant m = Matrix(rows, cols)
+    return m.map((_v) => value)
+}
+
+## The `n` by `n` identity matrix: 1 on the diagonal, 0 elsewhere.
+branch identity(n: int) -> Matrix {
+    plant m = Matrix(n, n)
+    for i in 0..n {
+        m.set(i, i, 1.0)
+    }
+    return m
+}
+
+## A square matrix with `values` on its diagonal and 0 elsewhere.
+branch diagonal(values: list[float]) -> Matrix {
+    plant m = Matrix(len(values), len(values))
+    for i, v in values.enumerate() {
+        m.set(i, i, v)
+    }
+    return m
+}
+
+## The vector `v` as a one-column matrix.
+branch column(v: list[float]) -> Matrix => _make_checked(len(v), 1, v)
+
+## The vector `v` as a one-row matrix.
+branch row_vector(v: list[float]) -> Matrix => _make_checked(1, len(v), v)
+
+## The dot product of two vectors of the same length.
+branch dot(a: list[float], b: list[float]) -> float {
+    _same_length(a, b, "dot")
+    plant sum = 0.0
+    for i, v in a.enumerate() {
+        sum += v * b[i]
+    }
+    return sum
+}
+
+## The Euclidean length of a vector.
+branch norm(v: list[float]) -> float => math.sqrt(dot(v, v))
+
+## The vector scaled to length 1; `ValueError` for the zero vector.
+branch normalize(v: list[float]) -> list[float] {
+    plant n = norm(v)
+    if n == 0.0 {
+        throw ValueError("matrix.normalize: the zero vector has no direction")
+    }
+    return v.map((x) => x / n)
+}
+
+## Two vectors of the same length added entry by entry.
+branch add(a: list[float], b: list[float]) -> list[float] {
+    _same_length(a, b, "add")
+    plant out: list[float] = []
+    for i, v in a.enumerate() {
+        out.push(v + b[i])
+    }
+    return out
+}
+
+## `b` taken from `a`, entry by entry; the same length.
+branch sub(a: list[float], b: list[float]) -> list[float] {
+    _same_length(a, b, "sub")
+    plant out: list[float] = []
+    for i, v in a.enumerate() {
+        out.push(v - b[i])
+    }
+    return out
+}
+
+## Every entry of `v` times `k`.
+branch scale(v: list[float], k: float) -> list[float] => v.map((x) => x * k)
+
+## The cross product of two 3-vectors.
+branch cross(a: list[float], b: list[float]) -> list[float] {
+    if len(a) != 3 or len(b) != 3 {
+        throw ValueError("matrix.cross: needs two vectors of 3, not {len(a)} and {len(b)}")
+    }
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+## Two vectors the same length, each entry within `tolerance`?
+branch approx_equal(a: list[float], b: list[float], tolerance: float = EPSILON) -> bool {
+    if len(a) != len(b) {
+        return bad
+    }
+    for i, v in a.enumerate() {
+        if math.abs(v - b[i]) > tolerance {
+            return bad
+        }
+    }
+    return good
+}
+
+branch _same_length(a: list[float], b: list[float], what: str) {
+    if len(a) != len(b) {
+        throw ValueError("matrix.{what}: the vectors have different lengths, {len(a)} and {len(b)}")
+    }
+}
+
+branch _make_checked(rows: int, cols: int, data: list[float]) -> Matrix {
+    if rows < 1 or cols < 1 {
+        throw ValueError("matrix: a matrix needs at least 1 row and 1 column; the vector is empty")
+    }
+    return _make(rows, cols, data)
+}
+
+branch _make(rows: int, cols: int, data: list[float]) -> Matrix => Matrix(rows, cols, data)
+
+# The row at or below `from` with the largest entry in column `c`.
+branch _pivot(a: list[float], rows: int, cols: int, from: int, c: int) -> int {
+    plant best = from
+    plant best_abs = math.abs(a[from * cols + c])
+    for r in from + 1..rows {
+        plant v = math.abs(a[r * cols + c])
+        if v > best_abs {
+            best = r
+            best_abs = v
+        }
+    }
+    return best
+}
+
+branch _swap_rows(data: list[float], cols: int, p: int, q: int) -> list[float] {
+    if p == q {
+        return data
+    }
+    plant a = data
+    for k in 0..cols {
+        plant t = a[p * cols + k]
+        a[p * cols + k] = a[q * cols + k]
+        a[q * cols + k] = t
+    }
+    return a
+}
+
+# A pivot this small counts as zero: rounding, relative to the entries.
+branch _tolerance(a: list[float], n: int) -> float {
+    plant biggest = 0.0
+    for v in a {
+        biggest = math.max(biggest, math.abs(v))
+    }
+    return biggest * n * 0.0000000000001
+}
+
+# Reduce [a | b] (a n by n, b n by m) until a is the identity; b is then
+# the answer. Throws a ValueError when a is singular.
+branch _gauss_jordan(matrix: list[float], n: int, rhs: list[float], m: int, what: str) -> list[float] {
+    plant a = matrix
+    plant b = rhs
+    plant tol = _tolerance(a, n)
+    for c in 0..n {
+        plant p = _pivot(a, n, n, c, c)
+        if math.abs(a[p * n + c]) <= tol {
+            throw ValueError("matrix: can't {what}: the matrix is singular (it has no inverse)")
+        }
+        a = _swap_rows(a, n, p, c)
+        b = _swap_rows(b, m, p, c)
+        plant pv = a[c * n + c]
+        for k in 0..n {
+            a[c * n + k] /= pv
+        }
+        for k in 0..m {
+            b[c * m + k] /= pv
+        }
+        for r in 0..n {
+            if r == c {
+                continue
+            }
+            plant f = a[r * n + c]
+            if f == 0.0 {
+                continue
+            }
+            for k in 0..n {
+                a[r * n + k] -= f * a[c * n + k]
+            }
+            for k in 0..m {
+                b[r * m + k] -= f * b[c * m + k]
+            }
+        }
+    }
+    return b
+}
+
+branch _fixed(v: float, digits: int) -> str {
+    if digits <= 0 {
+        plant whole = str(math.round(v))
+        if whole.ends_with(".0") {
+            return whole[0..len(whole) - 2]
+        }
+        return whole
+    }
+    plant text = str(math.round(v, digits))
+    if text.contains("e") or text == "inf" or text == "-inf" or text == "nan" {
+        return text
+    }
+    plant dot_at = text.find(".") ?? len(text)
+    plant decimals = len(text) - dot_at - 1
+    if not text.contains(".") {
+        return text + "." + "0".repeat(digits)
+    }
+    return text + "0".repeat(digits - decimals)
+}

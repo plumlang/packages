@@ -1,0 +1,669 @@
+## graph: directed and undirected graphs with `str` node names and
+## `float` edge weights, and the classic algorithms on them.
+##
+## ```plum
+## seed graph
+## plant g = graph.Graph(directed: good)
+## g.add_edge("wake", "coffee")
+## g.add_edge("coffee", "work")
+## g.add_edge("wake", "shower")
+## g.add_edge("shower", "work")
+## g.topological_sort()          # ["wake", "coffee", "shower", "work"]
+## ```
+##
+## Nodes and each node's neighbours keep the order they were added in, so
+## every result is the same from run to run.
+
+## An edge: where it starts, where it ends, and its weight. In an
+## undirected graph `from` and `to` are in the order the edge was added.
+tree Edge {
+    ## The node it starts at.
+    from: str
+    ## The node it ends at.
+    to: str
+    ## Its weight (1.0 unless given).
+    weight: float
+
+    ## Like `a -> b (2.5)`.
+    branch to_str() -> str => "{self.from} -> {self.to} ({self.weight})"
+}
+
+## A path found by `cheapest_path`: its nodes from start to end, and the
+## sum of its edges' weights.
+tree Path {
+    ## The nodes, from the start to the end.
+    nodes: list[str]
+    ## The sum of the weights of its edges.
+    cost: float
+
+    ## Like `a -> b -> c (4.0)`.
+    branch to_str() -> str => "{self.nodes.join(" -> ")} ({self.cost})"
+}
+
+## A graph: directed (edges go one way) or undirected (both ways). At
+## most one edge joins two nodes in each direction; adding it again
+## changes its weight. An edge from a node to itself is allowed.
+tree Graph {
+    _directed: bool = bad
+    _out: map[str, map[str, float]] = {:}
+    _in: map[str, map[str, float]] = {:}
+    _edge_count: int = 0
+
+    ## An empty graph, undirected unless `directed` is good.
+    branch init(directed: bool = bad) {
+        self._directed = directed
+    }
+
+    ## Is it directed?
+    branch is_directed() -> bool => self._directed
+
+    ## Add a node with no edges; good if it is new.
+    branch add_node(node: str) -> bool {
+        if node in self._out {
+            return bad
+        }
+        self._out[node] = {:}
+        self._in[node] = {:}
+        return good
+    }
+
+    ## Add an edge (and its nodes, if they are new) with a weight, 1.0
+    ## unless given. An edge that is already there gets the new weight.
+    branch add_edge(from: str, to: str, weight: float = 1.0) {
+        self.add_node(from)
+        self.add_node(to)
+        if not (to in self._out[from]) {
+            self._edge_count += 1
+        }
+        self._link(from, to, weight)
+        if not self._directed {
+            self._link(to, from, weight)
+        }
+    }
+
+    ## Take an edge out; good if it was there. The nodes stay.
+    branch remove_edge(from: str, to: str) -> bool {
+        if not self.has_edge(from, to) {
+            return bad
+        }
+        self._unlink(from, to)
+        if not self._directed {
+            self._unlink(to, from)
+        }
+        self._edge_count -= 1
+        return good
+    }
+
+    ## Take a node out with all its edges; good if it was there.
+    branch remove_node(node: str) -> bool {
+        if not (node in self._out) {
+            return bad
+        }
+        for to in self._out[node].keys() {
+            self.remove_edge(node, to)
+        }
+        for from in self._in[node].keys() {
+            self.remove_edge(from, node)
+        }
+        self._out.remove(node)
+        self._in.remove(node)
+        return good
+    }
+
+    ## Is `node` in the graph?
+    branch has_node(node: str) -> bool => node in self._out
+
+    ## Is there an edge from `from` to `to` (either way, if undirected)?
+    branch has_edge(from: str, to: str) -> bool {
+        if plant out = self._out.get(from) {
+            return to in out
+        }
+        return bad
+    }
+
+    ## The weight of the edge from `from` to `to`, or `none` if there is
+    ## no such edge.
+    branch weight(from: str, to: str) -> float? {
+        if plant out = self._out.get(from) {
+            return out.get(to)
+        }
+        return none
+    }
+
+    ## Every node, in the order they were added.
+    branch nodes() -> list[str] => self._out.keys()
+
+    ## Every edge; in an undirected graph each one once.
+    branch edges() -> list[Edge] {
+        plant out: list[Edge] = []
+        plant seen = _no_names()
+        for from, targets in self._out {
+            for to, w in targets {
+                if not self._directed {
+                    if to in seen {
+                        continue
+                    }
+                }
+                out.push(Edge(from, to, w))
+            }
+            seen.add(from)
+        }
+        return out
+    }
+
+    ## How many nodes.
+    branch node_count() -> int => len(self._out)
+
+    ## How many edges (an undirected edge counts once).
+    branch edge_count() -> int => self._edge_count
+
+    ## The nodes an edge from `node` leads to (all its neighbours, if
+    ## undirected). `ValueError` if there is no such node.
+    branch neighbors(node: str) -> list[str] {
+        self._need(node)
+        return self._out[node].keys()
+    }
+
+    ## The nodes with an edge to `node` (its neighbours, if undirected).
+    branch predecessors(node: str) -> list[str] {
+        self._need(node)
+        return self._in[node].keys()
+    }
+
+    ## How many edges leave `node` (for undirected graphs, its degree; a
+    ## loop to itself counts once).
+    branch out_degree(node: str) -> int => len(self.neighbors(node))
+
+    ## How many edges arrive at `node`.
+    branch in_degree(node: str) -> int => len(self.predecessors(node))
+
+    ## The nodes reachable from `start`, breadth first: `start`, then its
+    ## neighbours, then theirs.
+    branch bfs(start: str) -> list[str] {
+        self._need(start)
+        plant order = [start]
+        plant seen = set([start])
+        plant i = 0
+        while i < len(order) {
+            for next in self._out[order[i]].keys() {
+                if not (next in seen) {
+                    seen.add(next)
+                    order.push(next)
+                }
+            }
+            i += 1
+        }
+        return order
+    }
+
+    ## The nodes reachable from `start`, depth first, each when it is
+    ## first reached (pre-order), neighbours in the order they were added.
+    branch dfs(start: str) -> list[str] {
+        self._need(start)
+        plant order: list[str] = []
+        plant seen = _no_names()
+        plant stack = [start]
+        while len(stack) > 0 {
+            plant node = stack.pop()
+            if node in seen {
+                continue
+            }
+            seen.add(node)
+            order.push(node)
+            plant next = self._out[node].keys()
+            plant i = len(next) - 1
+            while i >= 0 {
+                if not (next[i] in seen) {
+                    stack.push(next[i])
+                }
+                i -= 1
+            }
+        }
+        return order
+    }
+
+    ## A path from `from` to `to` with the fewest edges (weights are
+    ## ignored), as its nodes, or `none` if `to` can't be reached.
+    branch shortest_path(from: str, to: str) -> list[str]? {
+        self._need(from)
+        self._need(to)
+        plant parent: map[str, str] = {:}
+        plant order = [from]
+        plant seen = set([from])
+        plant i = 0
+        while i < len(order) {
+            plant node = order[i]
+            if node == to {
+                return _walk_back(parent, from, to)
+            }
+            for next in self._out[node].keys() {
+                if not (next in seen) {
+                    seen.add(next)
+                    parent[next] = node
+                    order.push(next)
+                }
+            }
+            i += 1
+        }
+        return none
+    }
+
+    ## The number of edges on a shortest path from `from` to every node it
+    ## reaches (0 for `from` itself).
+    branch hops(from: str) -> map[str, int] {
+        self._need(from)
+        plant dist: map[str, int] = {from: 0}
+        plant order = [from]
+        plant i = 0
+        while i < len(order) {
+            plant node = order[i]
+            for next in self._out[node].keys() {
+                if not (next in dist) {
+                    dist[next] = dist[node] + 1
+                    order.push(next)
+                }
+            }
+            i += 1
+        }
+        return dist
+    }
+
+    ## The path from `from` to `to` whose weights add up to the least
+    ## (Dijkstra's algorithm), or `none` if `to` can't be reached.
+    ## `ValueError` if the graph has an edge with a negative weight.
+    branch cheapest_path(from: str, to: str) -> Path? {
+        self._need(to)
+        plant run = self._dijkstra(from, to)
+        if plant cost = run.dist.get(to) {
+            return Path(_walk_back(run.prev, from, to), cost)
+        }
+        return none
+    }
+
+    ## The least total weight from `from` to every node it reaches (0.0
+    ## for `from`), by Dijkstra's algorithm; `ValueError` on a negative
+    ## weight.
+    branch distances(from: str) -> map[str, float] => self._dijkstra(from, "").dist
+
+    ## The nodes in an order where every edge goes from an earlier node to
+    ## a later one (Kahn's algorithm; ties keep the order nodes were
+    ## added). Directed graphs only. `ValueError` naming a cycle if there
+    ## is one, like "the graph has a cycle: a -> b -> a".
+    branch topological_sort() -> list[str] {
+        if not self._directed {
+            throw ValueError("graph: topological_sort needs a directed graph")
+        }
+        plant waiting: map[str, int] = {:}
+        plant order: list[str] = []
+        for node, preds in self._in {
+            waiting[node] = len(preds)
+            if len(preds) == 0 {
+                order.push(node)
+            }
+        }
+        plant i = 0
+        while i < len(order) {
+            for next in self._out[order[i]].keys() {
+                waiting[next] -= 1
+                if waiting[next] == 0 {
+                    order.push(next)
+                }
+            }
+            i += 1
+        }
+        if len(order) < len(self._out) {
+            plant cycle = self.find_cycle() ?? []
+            throw ValueError("graph: the graph has a cycle: {cycle.join(" -> ")}")
+        }
+        return order
+    }
+
+    ## A cycle, as its nodes with the first repeated at the end
+    ## (`["a", "b", "a"]`; a loop is `["a", "a"]`), or `none` if there is
+    ## none. In an undirected graph an edge doesn't make a cycle by
+    ## itself: a cycle needs three nodes, or a loop.
+    branch find_cycle() -> list[str]? {
+        plant state: map[str, int] = {:}
+        for start in self._out.keys() {
+            if start in state {
+                continue
+            }
+            plant stack = [start]
+            plant next_index = [0]
+            state[start] = 1
+            while len(stack) > 0 {
+                plant top = len(stack) - 1
+                plant node = stack[top]
+                plant targets = self._out[node].keys()
+                if next_index[top] < len(targets) {
+                    plant next = targets[next_index[top]]
+                    next_index[top] += 1
+                    if not self._directed and top > 0 and next == stack[top - 1] and next != node {
+                        continue
+                    }
+                    plant s = state.get(next) ?? 0
+                    if s == 1 {
+                        plant at = stack.index_of(next) ?? 0
+                        plant cycle = stack[at..len(stack)]
+                        cycle.push(next)
+                        return cycle
+                    }
+                    if s == 0 {
+                        state[next] = 1
+                        stack.push(next)
+                        next_index.push(0)
+                    }
+                } else {
+                    state[node] = 2
+                    stack.pop()
+                    next_index.pop()
+                }
+            }
+        }
+        return none
+    }
+
+    ## Does the graph have a cycle (see `find_cycle`)?
+    branch has_cycle() -> bool => self.find_cycle() != none
+
+    ## The connected components: groups of nodes joined by paths, ignoring
+    ## the edges' directions (weakly connected, for a directed graph). In
+    ## the order of their first nodes, each in breadth-first order.
+    branch components() -> list[list[str]] {
+        plant out: list[list[str]] = []
+        plant seen = _no_names()
+        for start in self._out.keys() {
+            if start in seen {
+                continue
+            }
+            plant group = [start]
+            seen.add(start)
+            plant i = 0
+            while i < len(group) {
+                plant node = group[i]
+                for next in self._out[node].keys() + self._in[node].keys() {
+                    if not (next in seen) {
+                        seen.add(next)
+                        group.push(next)
+                    }
+                }
+                i += 1
+            }
+            out.push(group)
+        }
+        return out
+    }
+
+    ## Is every node reachable from every other, ignoring directions?
+    ## (An empty graph counts as connected.)
+    branch is_connected() -> bool => len(self.components()) <= 1
+
+    ## The strongly connected components of a directed graph: groups where
+    ## every node reaches every other along the edges' directions
+    ## (Kosaraju's algorithm). For an undirected graph, the same as
+    ## `components`.
+    branch strongly_connected() -> list[list[str]] {
+        if not self._directed {
+            return self.components()
+        }
+        plant finished: list[str] = []
+        plant seen = _no_names()
+        for start in self._out.keys() {
+            if start in seen {
+                continue
+            }
+            seen.add(start)
+            plant stack = [start]
+            plant next_index = [0]
+            while len(stack) > 0 {
+                plant top = len(stack) - 1
+                plant targets = self._out[stack[top]].keys()
+                if next_index[top] < len(targets) {
+                    plant next = targets[next_index[top]]
+                    next_index[top] += 1
+                    if not (next in seen) {
+                        seen.add(next)
+                        stack.push(next)
+                        next_index.push(0)
+                    }
+                } else {
+                    finished.push(stack.pop())
+                    next_index.pop()
+                }
+            }
+        }
+        plant out: list[list[str]] = []
+        plant placed = _no_names()
+        plant k = len(finished) - 1
+        while k >= 0 {
+            plant leader = finished[k]
+            k -= 1
+            if leader in placed {
+                continue
+            }
+            placed.add(leader)
+            plant group = [leader]
+            plant i = 0
+            while i < len(group) {
+                for prev in self._in[group[i]].keys() {
+                    if not (prev in placed) {
+                        placed.add(prev)
+                        group.push(prev)
+                    }
+                }
+                i += 1
+            }
+            out.push(group)
+        }
+        return out
+    }
+
+    ## A directed graph with every edge turned around (a copy, for an
+    ## undirected graph).
+    branch reversed() -> Graph {
+        plant g = Graph(directed: self._directed)
+        for node in self._out.keys() {
+            g.add_node(node)
+        }
+        for e in self.edges() {
+            g.add_edge(e.to, e.from, e.weight)
+        }
+        return g
+    }
+
+    ## The graph in Graphviz DOT, for `dot -Tsvg`. Weights other than 1.0
+    ## become edge labels.
+    branch to_dot(name: str = "G") -> str {
+        plant arrow = if self._directed { " -> " } else { " -- " }
+        plant lines = ["{if self._directed { "digraph" } else { "graph" }} {_quote(name)} \{"]
+        for node, targets in self._out {
+            if len(targets) == 0 and len(self._in[node]) == 0 {
+                lines.push("  {_quote(node)};")
+            }
+        }
+        for e in self.edges() {
+            plant label = if e.weight == 1.0 { "" } else { " [label={_quote(str(e.weight))}]" }
+            lines.push("  {_quote(e.from)}{arrow}{_quote(e.to)}{label};")
+        }
+        lines.push("\}")
+        return lines.join("\n") + "\n"
+    }
+
+    ## A short description, like `Graph(directed, 3 nodes, 2 edges)`.
+    branch to_str() -> str {
+        plant shape = if self._directed { "directed" } else { "undirected" }
+        return "Graph({shape}, {len(self._out)} nodes, {self._edge_count} edges)"
+    }
+
+    branch _link(from: str, to: str, weight: float) {
+        self._out[from][to] = weight
+        self._in[to][from] = weight
+    }
+
+    branch _unlink(from: str, to: str) {
+        self._out[from].remove(to)
+        self._in[to].remove(from)
+    }
+
+    branch _need(node: str) {
+        if not (node in self._out) {
+            throw ValueError("graph: there is no node '{node}'")
+        }
+    }
+
+    branch _dijkstra(from: str, stop: str) -> _Run {
+        self._need(from)
+        for e in self.edges() {
+            if e.weight < 0.0 {
+                throw ValueError("graph: Dijkstra's algorithm needs weights of 0 or more, but {e.from} -> {e.to} weighs {e.weight}")
+            }
+        }
+        plant run = _Run()
+        plant heap = _Heap()
+        run.dist[from] = 0.0
+        heap.push(0.0, from)
+        plant done = _no_names()
+        while heap.len() > 0 {
+            plant cost = heap.top_cost()
+            plant node = heap.pop()
+            if node in done {
+                continue
+            }
+            done.add(node)
+            if node == stop {
+                break
+            }
+            for next, w in self._out[node] {
+                plant through = cost + w
+                plant known = run.dist.get(next)
+                if known == none or through < (known ?? 0.0) {
+                    run.dist[next] = through
+                    run.prev[next] = node
+                    heap.push(through, next)
+                }
+            }
+        }
+        return run
+    }
+}
+
+## A graph from a list of `[from, to]` pairs, undirected unless
+## `directed` is good; every edge weighs 1.0. `ValueError` if a pair
+## doesn't have exactly two names.
+branch from_edges(pairs: list[list[str]], directed: bool = bad) -> Graph {
+    plant g = Graph(directed: directed)
+    for i, pair in pairs.enumerate() {
+        if len(pair) != 2 {
+            throw ValueError("graph.from_edges: pair {i} has {len(pair)} names, not 2")
+        }
+        g.add_edge(pair[0], pair[1])
+    }
+    return g
+}
+
+tree _Run {
+    dist: map[str, float] = {:}
+    prev: map[str, str] = {:}
+}
+
+# A binary min-heap of (cost, node); equal costs come out in the order
+# they went in.
+tree _Heap {
+    costs: list[float] = []
+    nodes: list[str] = []
+    order: list[int] = []
+    count: int = 0
+
+    branch len() -> int => len(self.costs)
+
+    branch top_cost() -> float => self.costs[0]
+
+    branch push(cost: float, node: str) {
+        self.costs.push(cost)
+        self.nodes.push(node)
+        self.order.push(self.count)
+        self.count += 1
+        plant i = len(self.costs) - 1
+        while i > 0 {
+            plant parent = (i - 1) // 2
+            if not self._less(i, parent) {
+                break
+            }
+            self._swap(i, parent)
+            i = parent
+        }
+    }
+
+    branch pop() -> str {
+        plant node = self.nodes[0]
+        plant last = len(self.costs) - 1
+        self._swap(0, last)
+        self.costs.pop()
+        self.nodes.pop()
+        self.order.pop()
+        plant i = 0
+        plant n = len(self.costs)
+        while good {
+            plant l = 2 * i + 1
+            plant r = l + 1
+            plant best = i
+            if l < n and self._less(l, best) {
+                best = l
+            }
+            if r < n and self._less(r, best) {
+                best = r
+            }
+            if best == i {
+                break
+            }
+            self._swap(i, best)
+            i = best
+        }
+        return node
+    }
+
+    branch _less(a: int, b: int) -> bool {
+        if self.costs[a] != self.costs[b] {
+            return self.costs[a] < self.costs[b]
+        }
+        return self.order[a] < self.order[b]
+    }
+
+    branch _swap(a: int, b: int) {
+        if a == b {
+            return
+        }
+        plant c = self.costs[a]
+        self.costs[a] = self.costs[b]
+        self.costs[b] = c
+        plant n = self.nodes[a]
+        self.nodes[a] = self.nodes[b]
+        self.nodes[b] = n
+        plant o = self.order[a]
+        self.order[a] = self.order[b]
+        self.order[b] = o
+    }
+}
+
+branch _walk_back(parent: map[str, str], from: str, to: str) -> list[str] {
+    plant back = [to]
+    plant node = to
+    while node != from {
+        node = parent[node]
+        back.push(node)
+    }
+    plant path: list[str] = []
+    plant i = len(back) - 1
+    while i >= 0 {
+        path.push(back[i])
+        i -= 1
+    }
+    return path
+}
+
+branch _quote(text: str) -> str => "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+branch _no_names() -> set[str] {
+    plant empty: list[str] = []
+    return set(empty)
+}

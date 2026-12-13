@@ -1,0 +1,266 @@
+seed test
+seed math
+seed ./matrix
+
+branch _close(a: float, b: float) -> bool => math.abs(a - b) < 0.000000001
+
+branch test_construct_and_access() {
+    plant m = matrix.from_rows([[1, 2, 3], [4, 5, 6]])
+    assert(m.rows() == 2 and m.cols() == 3 and m.shape() == "2x3")
+    assert(m.get(1, 2) == 6.0)
+    m.set(0, 0, 9.5)
+    assert(m.get(0, 0) == 9.5)
+    assert(m.row(1) == [4.0, 5.0, 6.0])
+    assert(m.col(2) == [3.0, 6.0])
+    assert(m.to_rows() == [[9.5, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    plant z = matrix.Matrix(2, 2)
+    assert(z.to_rows() == [[0.0, 0.0], [0.0, 0.0]])
+    plant d = matrix.Matrix(2, 2, [1, 2, 3, 4])
+    assert(d == matrix.from_rows([[1, 2], [3, 4]]))
+}
+
+branch test_constructor_errors() {
+    plant ragged = test.throws(() => {
+        matrix.from_rows([[1, 2], [3]])
+    })
+    assert(ragged is ValueError and ragged.message.contains("row 1 has 1 entries"), ragged.message)
+    plant empty = test.throws(() => {
+        matrix.from_rows([])
+    })
+    assert(empty is ValueError)
+    plant zero = test.throws(() => {
+        matrix.Matrix(0, 3)
+    })
+    assert(zero is ValueError)
+    plant wrong = test.throws(() => {
+        matrix.Matrix(2, 2, [1, 2, 3])
+    })
+    assert(wrong is ValueError and wrong.message.contains("needs 4 entries"), wrong.message)
+    plant col = test.throws(() => {
+        matrix.column([])
+    })
+    assert(col is ValueError)
+}
+
+branch test_index_errors() {
+    plant m = matrix.identity(2)
+    plant e = test.throws(() => {
+        m.get(2, 0)
+    })
+    assert(e is IndexError and e.message.contains("(2, 0)"), e.message)
+    plant e2 = test.throws(() => {
+        m.set(0, -1, 1.0)
+    })
+    assert(e2 is IndexError)
+}
+
+branch test_factories() {
+    assert(matrix.identity(3).to_rows() == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    assert(matrix.filled(1, 2, 7.0).to_rows() == [[7.0, 7.0]])
+    assert(matrix.diagonal([2, 3]).to_rows() == [[2.0, 0.0], [0.0, 3.0]])
+    assert(matrix.column([1, 2]).shape() == "2x1")
+    assert(matrix.row_vector([1, 2]).shape() == "1x2")
+}
+
+branch test_add_sub_scale_negate() {
+    plant a = matrix.from_rows([[1, 2], [3, 4]])
+    plant b = matrix.from_rows([[10, 20], [30, 40]])
+    assert((a + b).to_rows() == [[11.0, 22.0], [33.0, 44.0]])
+    assert((b - a).to_rows() == [[9.0, 18.0], [27.0, 36.0]])
+    assert(a.scale(2).to_rows() == [[2.0, 4.0], [6.0, 8.0]])
+    assert((-a).to_rows() == [[-1.0, -2.0], [-3.0, -4.0]])
+    assert(a.map((v) => v * v).to_rows() == [[1.0, 4.0], [9.0, 16.0]])
+    plant e = test.throws(() => {
+        plant _sum = a + matrix.identity(3)
+    })
+    assert(e is ValueError and e.message.contains("2x2 and 3x3"), e.message)
+}
+
+branch test_multiply() {
+    plant a = matrix.from_rows([[1, 2, 3], [4, 5, 6]])
+    plant b = matrix.from_rows([[7, 8], [9, 10], [11, 12]])
+    assert((a * b).to_rows() == [[58.0, 64.0], [139.0, 154.0]])
+    assert((b * a).shape() == "3x3")
+    assert(a * matrix.identity(3) == a)
+    plant e = test.throws(() => {
+        plant _product = a * a
+    })
+    assert(e is ValueError and e.message.contains("2x3 by 2x3"), e.message)
+}
+
+branch test_apply_vector() {
+    plant a = matrix.from_rows([[1, 2], [3, 4], [5, 6]])
+    assert(a.apply([1, 1]) == [3.0, 7.0, 11.0])
+    plant e = test.throws(() => {
+        a.apply([1, 2, 3])
+    })
+    assert(e is ValueError)
+}
+
+branch test_transpose_and_trace() {
+    plant a = matrix.from_rows([[1, 2, 3], [4, 5, 6]])
+    assert(a.transpose().to_rows() == [[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]])
+    assert(a.transpose().transpose() == a)
+    assert(matrix.from_rows([[1, 2], [3, 4]]).trace() == 5.0)
+    plant e = test.throws(() => {
+        a.trace()
+    })
+    assert(e is ValueError and e.message.contains("square"), e.message)
+}
+
+branch test_determinant_known_values() {
+    assert(matrix.from_rows([[1, 2], [3, 4]]).determinant() == -2.0)
+    assert(_close(matrix.from_rows([[6, 1, 1], [4, -2, 5], [2, 8, 7]]).determinant(), -306.0))
+    assert(matrix.from_rows([[5]]).determinant() == 5.0)
+    assert(matrix.identity(5).determinant() == 1.0)
+    assert(matrix.from_rows([[1, 2, 3], [4, 5, 6], [7, 8, 9]]).determinant() < 0.000000001)
+    assert(matrix.from_rows([[0, 1], [1, 0]]).determinant() == -1.0, "needs a row swap")
+    assert(matrix.from_rows([[0, 0], [0, 0]]).determinant() == 0.0)
+    plant e = test.throws(() => {
+        matrix.Matrix(2, 3).determinant()
+    })
+    assert(e is ValueError)
+}
+
+branch test_inverse_known_values() {
+    plant a = matrix.from_rows([[4, 7], [2, 6]])
+    plant inv = a.inverse()
+    assert(inv.approx_equals(matrix.from_rows([[0.6, -0.7], [-0.2, 0.4]])), str(inv))
+    assert((a * inv).approx_equals(matrix.identity(2)))
+    plant hilbert = matrix.from_rows([[1.0, 1.0 / 2, 1.0 / 3], [1.0 / 2, 1.0 / 3, 1.0 / 4], [1.0 / 3, 1.0 / 4, 1.0 / 5]])
+    plant hinv = hilbert.inverse()
+    plant want = matrix.from_rows([[9, -36, 30], [-36, 192, -180], [30, -180, 180]])
+    assert(hinv.approx_equals(want, 0.000001), str(hinv))
+}
+
+branch test_inverse_singular() {
+    plant e = test.throws(() => {
+        matrix.from_rows([[1, 2], [2, 4]]).inverse()
+    })
+    assert(e is ValueError and e.message.contains("singular"), e.message)
+    plant e2 = test.throws(() => {
+        matrix.from_rows([[1, 2, 3], [4, 5, 6], [7, 8, 9]]).inverse()
+    })
+    assert(e2 is ValueError, "nearly singular by rounding still counts")
+}
+
+branch test_solve() {
+    plant a = matrix.from_rows([[2, 1, -1], [-3, -1, 2], [-2, 1, 2]])
+    plant x = a.solve([8, -11, -3])
+    assert(matrix.approx_equal(x, [2, 3, -1]), "{x}")
+    plant zero_pivot = matrix.from_rows([[0, 1], [1, 0]]).solve([2, 3])
+    assert(matrix.approx_equal(zero_pivot, [3, 2]), "{zero_pivot}")
+    plant e = test.throws(() => {
+        a.solve([1, 2])
+    })
+    assert(e is ValueError)
+    plant s = test.throws(() => {
+        matrix.from_rows([[1, 1], [1, 1]]).solve([1, 2])
+    })
+    assert(s is ValueError and s.message.contains("singular"))
+}
+
+branch test_solve_matrix() {
+    plant a = matrix.from_rows([[2, 0], [0, 4]])
+    plant b = matrix.from_rows([[2, 4], [8, 12]])
+    plant x = a.solve_matrix(b)
+    assert(x.approx_equals(matrix.from_rows([[1, 2], [2, 3]])), str(x))
+    assert((a * x).approx_equals(b))
+}
+
+branch test_rank() {
+    assert(matrix.from_rows([[1, 2, 3], [4, 5, 6], [7, 8, 9]]).rank() == 2)
+    assert(matrix.identity(4).rank() == 4)
+    assert(matrix.Matrix(3, 2).rank() == 0)
+    assert(matrix.from_rows([[1, 2, 3], [2, 4, 6]]).rank() == 1)
+    assert(matrix.from_rows([[1, 0], [0, 1], [1, 1]]).rank() == 2)
+}
+
+branch test_power() {
+    plant fib = matrix.from_rows([[1, 1], [1, 0]])
+    assert(fib.power(10).to_rows() == [[89.0, 55.0], [55.0, 34.0]])
+    assert(fib.power(0) == matrix.identity(2))
+    assert(fib.power(1) == fib)
+    plant e = test.throws(() => {
+        fib.power(-1)
+    })
+    assert(e is ValueError)
+}
+
+branch test_copy_is_independent() {
+    plant a = matrix.identity(2)
+    plant b = a.copy()
+    b.set(0, 0, 5.0)
+    assert(a.get(0, 0) == 1.0)
+    plant shared = a
+    shared.set(1, 1, 3.0)
+    assert(a.get(1, 1) == 3.0, "a Matrix is a tree object: assigning shares it")
+}
+
+branch test_operations_do_not_change_operands() {
+    plant a = matrix.from_rows([[0, 1], [1, 0]])
+    a.determinant()
+    a.inverse()
+    a.rank()
+    assert(a.to_rows() == [[0.0, 1.0], [1.0, 0.0]])
+}
+
+branch test_symmetric_and_equality() {
+    assert(matrix.from_rows([[1, 2], [2, 1]]).is_symmetric())
+    assert(not matrix.from_rows([[1, 2], [3, 1]]).is_symmetric())
+    assert(not matrix.Matrix(2, 3).is_symmetric())
+    plant a = matrix.from_rows([[1, 2]])
+    assert(a == matrix.from_rows([[1, 2]]))
+    assert(a != matrix.from_rows([[1], [2]]))
+    assert(a.approx_equals(matrix.from_rows([[1.0000000001, 2]])))
+    assert(not a.approx_equals(matrix.from_rows([[1.1, 2]])))
+}
+
+branch test_format_and_to_str() {
+    plant a = matrix.from_rows([[1, -2.5], [10, 0.125]])
+    assert(str(a) == "[[1.0, -2.5], [10.0, 0.125]]", str(a))
+    plant f = a.format()
+    assert(f == "[ 1.00, -2.50]\n[10.00,  0.13]", f)
+    assert(a.format(digits: 0) == "[ 1, -3]\n[10,  0]", a.format(digits: 0))
+}
+
+branch test_vectors() {
+    assert(matrix.dot([1, 2, 3], [4, 5, 6]) == 32.0)
+    assert(matrix.norm([3, 4]) == 5.0)
+    assert(matrix.normalize([3, 4]) == [0.6, 0.8])
+    assert(matrix.add([1, 2], [3, 4]) == [4.0, 6.0])
+    assert(matrix.sub([1, 2], [3, 4]) == [-2.0, -2.0])
+    assert(matrix.scale([1, 2], 3) == [3.0, 6.0])
+    assert(matrix.cross([1, 0, 0], [0, 1, 0]) == [0.0, 0.0, 1.0])
+    assert(matrix.cross([2, 3, 4], [5, 6, 7]) == [-3.0, 6.0, -3.0])
+    assert(not matrix.approx_equal([1], [1, 2]))
+    plant e = test.throws(() => {
+        matrix.dot([1], [1, 2])
+    })
+    assert(e is ValueError and e.message.contains("1 and 2"), e.message)
+    plant z = test.throws(() => {
+        matrix.normalize([0, 0])
+    })
+    assert(z is ValueError)
+    plant c = test.throws(() => {
+        matrix.cross([1, 2], [3, 4])
+    })
+    assert(c is ValueError)
+}
+
+branch test_larger_system() {
+    plant n = 12
+    plant a = matrix.Matrix(n, n)
+    for i in 0..n {
+        for j in 0..n {
+            a.set(i, j, 1.0 / (i + j + 1) + if i == j { 2.0 } else { 0.0 })
+        }
+    }
+    plant want: list[float] = []
+    for i in 0..n {
+        want.push(i - 5.0)
+    }
+    plant b = a.apply(want)
+    assert(matrix.approx_equal(a.solve(b), want, 0.0000001))
+    assert((a * a.inverse()).approx_equals(matrix.identity(n), 0.0000001))
+}
