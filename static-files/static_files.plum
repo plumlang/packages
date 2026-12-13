@@ -1,0 +1,340 @@
+## static-files: serve a folder over `net.http`, safely.
+##
+## Paths are checked part by part, so nothing outside the folder is ever
+## read (no `..`, no backslashes, no hidden files unless you allow them).
+## Responses carry a content type, an `ETag` (answering `If-None-Match`
+## with `304 Not Modified`), `Cache-Control` if you ask, and byte ranges
+## for `Range` requests. Directories serve their `index.html`; a
+## single-page app can fall back to one file.
+##
+##     seed net.http
+##     seed static_files
+##     plant app = http.server()
+##     app.use(static_files.middleware("/", "public"))
+
+seed net.http
+seed fs
+seed hash
+seed hex
+seed url
+
+## How files are served.
+tree Options {
+    ## The file a directory serves; "" serves nothing for directories.
+    index: str = "index.html"
+    ## Serve files and folders whose names start with `.`? (`.env`, `.git`)
+    dotfiles: bool = bad
+    ## Send an `ETag` and answer `If-None-Match` with `304`.
+    etag: bool = good
+    ## `Cache-Control: public, max-age=N` in seconds; below 0 sends `no-cache`.
+    max_age: int = -1
+    ## Add `immutable` to `Cache-Control` (for files whose names change when they do).
+    immutable: bool = bad
+    ## A file (from the folder) to serve for paths that match nothing and
+    ## have no extension, for single-page apps: `"index.html"`. "" for 404.
+    fallback: str = ""
+    ## Redirect `/docs` to `/docs/` when `docs` is a directory.
+    redirect_dirs: bool = good
+    ## Answer `Range` requests with `206 Partial Content`.
+    ranges: bool = good
+    ## Content types for more extensions, or to replace ours: `{"md": "text/markdown"}`.
+    types: map[str, str] = {:}
+}
+
+## The content type for a file name, by its extension (any case);
+## `application/octet-stream` for one we don't know.
+branch content_type(name: str, extra: map[str, str] = {:}) -> str {
+    plant dot = name.split(".")
+    if len(dot) < 2 {
+        return "application/octet-stream"
+    }
+    plant ext = dot[len(dot) - 1].lower()
+    if plant t = extra.get(ext) {
+        return t
+    }
+    return match ext {
+        "html", "htm" => "text/html; charset=utf-8"
+        "css" => "text/css; charset=utf-8"
+        "js", "mjs", "cjs" => "text/javascript; charset=utf-8"
+        "json", "map" => "application/json"
+        "webmanifest" => "application/manifest+json"
+        "txt", "text", "log" => "text/plain; charset=utf-8"
+        "md", "markdown" => "text/markdown; charset=utf-8"
+        "csv" => "text/csv; charset=utf-8"
+        "xml" => "application/xml"
+        "rss" => "application/rss+xml"
+        "atom" => "application/atom+xml"
+        "svg" => "image/svg+xml"
+        "png" => "image/png"
+        "jpg", "jpeg" => "image/jpeg"
+        "gif" => "image/gif"
+        "webp" => "image/webp"
+        "avif" => "image/avif"
+        "ico" => "image/x-icon"
+        "bmp" => "image/bmp"
+        "woff" => "font/woff"
+        "woff2" => "font/woff2"
+        "ttf" => "font/ttf"
+        "otf" => "font/otf"
+        "mp3" => "audio/mpeg"
+        "ogg", "oga" => "audio/ogg"
+        "wav" => "audio/wav"
+        "flac" => "audio/flac"
+        "mp4", "m4v" => "video/mp4"
+        "webm" => "video/webm"
+        "ogv" => "video/ogg"
+        "pdf" => "application/pdf"
+        "zip" => "application/zip"
+        "gz" => "application/gzip"
+        "tar" => "application/x-tar"
+        "wasm" => "application/wasm"
+        "plum" => "text/plain; charset=utf-8"
+        "toml" => "application/toml"
+        "yaml", "yml" => "application/yaml"
+        else => "application/octet-stream"
+    }
+}
+
+## The parts of a URL path that are safe to look up under a folder, or
+## none if any part isn't: `..`, `.`, a backslash, a NUL, a `:` (a Windows
+## drive or stream), or (unless `dotfiles`) a name starting with `.`.
+## Percent escapes are decoded once, first; empty parts are skipped.
+branch safe_parts(url_path: str, dotfiles: bool = bad) -> list[str]? {
+    plant decoded = url.decode(url_path)
+    plant parts: list[str] = []
+    for part in decoded.split("/") {
+        if part == "" {
+            continue
+        }
+        if part == "." or part == ".." or part.contains("\\") or part.contains("\u{0}") or part.contains(":") {
+            return none
+        }
+        if part.starts_with(".") and not dotfiles {
+            return none
+        }
+        parts.push(part)
+    }
+    return parts
+}
+
+## The file under `dir` that `url_path` names, or none if the path isn't
+## safe (see `safe_parts`). The file may not exist.
+branch resolve(dir: str, url_path: str, dotfiles: bool = bad) -> str? {
+    if plant parts = safe_parts(url_path, dotfiles) {
+        if len(parts) == 0 {
+            return dir
+        }
+        return dir + "/" + parts.join("/")
+    }
+    return none
+}
+
+## A strong `ETag` for a file's content: a quoted prefix of its SHA-256.
+branch etag_of(content: str) -> str => "\"" + hash.sha256(content)[0..32] + "\""
+
+## Does an `If-None-Match` header match `etag`? (`*`, or any of the listed
+## tags, weak or strong, as RFC 9110 compares them for this header.)
+branch matches_etag(header: str, etag: str) -> bool {
+    plant want = if etag.starts_with("W/") { etag[2..len(etag)] } else { etag }
+    for part in header.split(",") {
+        plant tag = part.trim()
+        if tag == "*" {
+            return good
+        }
+        if tag.starts_with("W/") {
+            tag = tag[2..len(tag)]
+        }
+        if tag == want {
+            return good
+        }
+    }
+    return bad
+}
+
+## A byte range of a file, from `start` to `end`, both included.
+tree ByteRange {
+    ## The first byte.
+    start: int
+    ## The last byte.
+    end: int
+}
+
+## The one range a `Range` header asks for in a file of `size` bytes:
+## `bytes=0-99`, `bytes=100-` or `bytes=-100` (the last 100). none for a
+## header we don't serve as a range (another unit, several ranges, bad
+## syntax): the whole file is sent then. Throws a `ValueError` when the
+## range starts past the end (that is a `416`).
+branch parse_range(header: str, size: int) -> ByteRange? {
+    plant h = header.trim()
+    if not h.starts_with("bytes=") or h.contains(",") {
+        return none
+    }
+    plant spec = h[6..len(h)].trim()
+    plant dash = spec.find("-")
+    if dash == none {
+        return none
+    }
+    plant at = dash ?? 0
+    plant first = spec[0..at].trim()
+    plant last = spec[at + 1..len(spec)].trim()
+    if (first != "" and not first.is_digit()) or (last != "" and not last.is_digit()) {
+        return none
+    }
+    if first == "" {
+        if last == "" {
+            return none
+        }
+        plant n = try int(last) ?? size
+        if n == 0 {
+            throw ValueError("an empty suffix range")
+        }
+        if size == 0 {
+            throw ValueError("a range of an empty file")
+        }
+        return ByteRange(if n >= size { 0 } else { size - n }, size - 1)
+    }
+    plant start = try int(first) ?? -1
+    if start < 0 {
+        return none
+    }
+    if start >= size {
+        throw ValueError("the range starts at {start}, past the end ({size} bytes)")
+    }
+    plant end = if last == "" { size - 1 } else { try int(last) ?? (size - 1) }
+    if end < start {
+        return none
+    }
+    if end >= size {
+        end = size - 1
+    }
+    return ByteRange(start, end)
+}
+
+## The bytes of `data` from `start` to `end`, both included. (Strings are
+## sliced by character, so this goes through hex: two digits a byte.)
+branch byte_slice(data: str, start: int, end: int) -> str {
+    plant digits = hex.encode(data)
+    return hex.decode(digits[start * 2..(end + 1) * 2])
+}
+
+branch _cache_control(options: Options) -> str {
+    if options.max_age < 0 {
+        return "no-cache"
+    }
+    if options.immutable {
+        return "public, max-age={options.max_age}, immutable"
+    }
+    return "public, max-age={options.max_age}"
+}
+
+branch _not_found() -> http.Response => http.status(404)
+
+# The response for an existing file.
+branch _file_response(path: str, req: http.Request, options: Options) -> http.Response {
+    plant content = fs.read(path)
+    plant headers: map[str, str] = {
+        "content-type": content_type(path, options.types),
+        "cache-control": _cache_control(options),
+        "x-content-type-options": "nosniff",
+    }
+    plant tag = ""
+    if options.etag {
+        tag = etag_of(content)
+        headers["etag"] = tag
+        if plant inm = req.header("if-none-match") {
+            if matches_etag(inm, tag) {
+                return http.Response(304, "", headers)
+            }
+        }
+    }
+    if options.ranges {
+        headers["accept-ranges"] = "bytes"
+        if plant range_header = req.header("range") {
+            plant if_range = req.header("if-range") ?? tag
+            if if_range == tag {
+                plant size = content.byte_len()
+                try {
+                    if plant r = parse_range(range_header, size) {
+                        headers["content-range"] = "bytes {r.start}-{r.end}/{size}"
+                        return http.Response(206, byte_slice(content, r.start, r.end), headers)
+                    }
+                } catch e: ValueError {
+                    return http.Response(416, "", {"content-range": "bytes */{size}"})
+                }
+            }
+        }
+    }
+    return http.Response(200, content, headers)
+}
+
+## The response to `req` for `url_path` under `dir`: the file, a `304`, a
+## range, a redirect for a directory without its `/`, or `404`. Only `GET`
+## and `HEAD` are served; other methods get `405`.
+branch serve(dir: str, url_path: str, req: http.Request, options: Options = Options()) -> http.Response {
+    if req.method != "GET" and req.method != "HEAD" {
+        return http.status(405).with_header("allow", "GET, HEAD")
+    }
+    plant found = resolve(dir, url_path, options.dotfiles)
+    if found == none {
+        return _not_found()
+    }
+    plant path = found ?? dir
+    if fs.is_dir(path) {
+        if not url_path.ends_with("/") and options.redirect_dirs {
+            return http.redirect(req.path + "/", status: 301)
+        }
+        if options.index == "" {
+            return _not_found()
+        }
+        plant index = path + "/" + options.index
+        if fs.exists(index) and not fs.is_dir(index) {
+            return _file_response(index, req, options)
+        }
+        return _not_found()
+    }
+    if fs.exists(path) {
+        return _file_response(path, req, options)
+    }
+    if options.fallback != "" {
+        plant parts = safe_parts(url_path, options.dotfiles) ?? []
+        plant last = if len(parts) > 0 { parts[len(parts) - 1] } else { "" }
+        plant spa = dir + "/" + options.fallback
+        if not last.contains(".") and fs.exists(spa) and not fs.is_dir(spa) {
+            return _file_response(spa, req, options)
+        }
+    }
+    return _not_found()
+}
+
+## A route handler that serves `dir`: the request's path, less `prefix`,
+## names the file. For `app.get("/assets/*", ...)`-style routers, or
+## `app.get` on a fixed path.
+branch handler(dir: str, prefix: str = "", options: Options = Options()) -> (http.Request) -> http.Response {
+    return (req: http.Request) => {
+        if prefix != "" and not req.path.starts_with(prefix) {
+            return _not_found()
+        }
+        return serve(dir, req.path[len(prefix)..len(req.path)], req, options)
+    }
+}
+
+## Middleware for `app.use` that serves `GET` and `HEAD` requests under
+## `prefix` (`"/"` for every path, `"/static"` for `/static/...`) from
+## `dir`. A request it has no file for goes on to the routes, so routes
+## and files can share paths.
+branch middleware(prefix: str, dir: str, options: Options = Options()) -> (http.Request, (http.Request) -> http.Response) -> http.Response {
+    plant base = if prefix.ends_with("/") { prefix[0..len(prefix) - 1] } else { prefix }
+    return (req: http.Request, next: (http.Request) -> http.Response) => {
+        if req.method != "GET" and req.method != "HEAD" {
+            return next(req)
+        }
+        if base != "" and req.path != base and not req.path.starts_with(base + "/") {
+            return next(req)
+        }
+        plant res = serve(dir, req.path[len(base)..len(req.path)], req, options)
+        if res.status == 404 {
+            return next(req)
+        }
+        return res
+    }
+}

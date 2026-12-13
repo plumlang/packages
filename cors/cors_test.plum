@@ -1,0 +1,168 @@
+seed test
+seed net.http
+seed ./cors
+
+branch _req(method: str, origin: str, headers: map[str, str] = {:}) -> http.Request {
+    plant req = http.Request(method, "/api")
+    for name, value in headers {
+        req.headers[name] = value
+    }
+    if origin != "" {
+        req.headers["origin"] = origin
+    }
+    return req
+}
+
+branch _app(options: cors.Options) -> http.Server {
+    plant app = http.server()
+    app.log_errors = bad
+    app.use(cors.middleware(options))
+    app.get("/api", (req) => http.text("data").with_header("vary", "Accept-Encoding"))
+    app.post("/api", (req) => http.text("made", status: 201))
+    return app
+}
+
+branch _preflight_headers(method: str, headers: str) -> map[str, str] {
+    plant h: map[str, str] = {"access-control-request-method": method}
+    if headers != "" {
+        h["access-control-request-headers"] = headers
+    }
+    return h
+}
+
+# ---- origins ----
+
+branch test_exact_and_wildcard_origins() {
+    plant o = cors.Options(origins: ["https://app.example.com", "https://*.plum.dev"])
+    assert(cors.is_allowed("https://app.example.com", o), "exact")
+    assert(cors.is_allowed("HTTPS://APP.EXAMPLE.COM", o), "any case")
+    assert(not cors.is_allowed("http://app.example.com", o), "other scheme")
+    assert(not cors.is_allowed("https://app.example.com:8443", o), "other port")
+    assert(cors.is_allowed("https://a.plum.dev", o), "subdomain")
+    assert(cors.is_allowed("https://a.b.plum.dev", o), "deeper subdomain")
+    assert(not cors.is_allowed("https://plum.dev", o), "the site itself isn't a subdomain")
+    assert(not cors.is_allowed("https://evilplum.dev", o), "a lookalike")
+    assert(not cors.is_allowed("https://a.plum.dev:444", o), "a port")
+    assert(not cors.is_allowed("", o), "no origin")
+}
+
+branch test_star_and_function() {
+    assert(cors.is_allowed("https://any.where", cors.Options()), "* allows any")
+    plant o = cors.Options(origins: [], allow_origin: _localhost)
+    assert(cors.is_allowed("http://localhost:3000", o), "by the function")
+    assert(not cors.is_allowed("https://example.com", o), "refused by the function")
+}
+
+branch _localhost(origin: str) -> bool => origin.starts_with("http://localhost:")
+
+branch test_check_refuses_bad_options() {
+    for o in [cors.Options(credentials: good), cors.Options(origins: ["example.com"]), cors.Options(origins: ["https://example.com/"])] {
+        plant e = test.throws(() => {
+            cors.middleware(o)
+        })
+        assert(e is ValueError, "got {type_of(e)}")
+    }
+    cors.check(cors.Options(origins: ["null", "http://localhost:8080"], credentials: good))
+}
+
+# ---- simple requests ----
+
+branch test_star_origin_answer() {
+    plant app = _app(cors.Options())
+    plant res = app.handle(_req("GET", "https://site.test"))
+    assert(res.body == "data", "the handler ran")
+    assert(res.header("access-control-allow-origin") == "*", "got {res.headers}")
+    assert(res.header("vary") == "Accept-Encoding", "no Vary: Origin for *: {res.header("vary")}")
+    assert(res.header("access-control-allow-credentials") == none, "no credentials")
+}
+
+branch test_listed_origin_is_echoed_with_vary() {
+    plant app = _app(cors.Options(origins: ["https://a.test"], credentials: good, expose_headers: ["x-total", "etag"]))
+    plant res = app.handle(_req("GET", "https://a.test"))
+    assert(res.header("access-control-allow-origin") == "https://a.test", "got {res.headers}")
+    assert(res.header("access-control-allow-credentials") == "true", "credentials")
+    assert(res.header("access-control-expose-headers") == "x-total, etag", "expose")
+    assert(res.header("vary") == "Accept-Encoding, Origin", "vary merged: {res.header("vary")}")
+}
+
+branch test_other_origin_gets_no_cors_headers_but_vary() {
+    plant app = _app(cors.Options(origins: ["https://a.test"]))
+    plant res = app.handle(_req("POST", "https://evil.test"))
+    assert(res.status == 201, "the request still runs: {res}")
+    assert(res.header("access-control-allow-origin") == none, "not allowed")
+    assert(res.header("vary") == "Origin", "vary: {res.header("vary")}")
+}
+
+branch test_same_origin_request_without_origin() {
+    plant app = _app(cors.Options(origins: ["https://a.test"]))
+    plant res = app.handle(_req("GET", ""))
+    assert(res.body == "data" and res.header("access-control-allow-origin") == none, "got {res.headers}")
+}
+
+# ---- preflights ----
+
+branch test_preflight_allowed() {
+    plant o = cors.Options(origins: ["https://a.test"], credentials: good, max_age: 600, methods: ["get", "post"])
+    plant app = _app(o)
+    plant res = app.handle(_req("OPTIONS", "https://a.test", _preflight_headers("POST", "content-type, x-api-key")))
+    assert(res.status == 204 and res.body == "", "got {res}")
+    assert(res.header("access-control-allow-origin") == "https://a.test", "origin")
+    assert(res.header("access-control-allow-methods") == "GET, POST", "methods: {res.header("access-control-allow-methods")}")
+    assert(res.header("access-control-allow-headers") == "content-type, x-api-key", "headers reflected")
+    assert(res.header("access-control-max-age") == "600", "max age")
+    assert(res.header("access-control-allow-credentials") == "true", "credentials")
+    assert((res.header("vary") ?? "").starts_with("Origin"), "vary")
+}
+
+branch test_preflight_with_fixed_allowed_headers() {
+    plant o = cors.Options(allow_headers: ["content-type"])
+    plant res = cors.preflight(_req("OPTIONS", "https://x.test", _preflight_headers("PUT", "x-evil")), o)
+    assert(res.header("access-control-allow-headers") == "content-type", "fixed list")
+    assert(res.header("access-control-allow-origin") == "*", "star")
+    assert(res.header("vary") == none, "no vary for *")
+    assert(res.header("access-control-max-age") == none, "no max age by default")
+}
+
+branch test_preflight_from_other_origin_has_no_allow_headers() {
+    plant app = _app(cors.Options(origins: ["https://a.test"]))
+    plant res = app.handle(_req("OPTIONS", "https://evil.test", _preflight_headers("DELETE", "")))
+    assert(res.status == 204, "answered: {res}")
+    assert(res.header("access-control-allow-origin") == none and res.header("access-control-allow-methods") == none, "got {res.headers}")
+}
+
+branch test_plain_options_is_not_a_preflight() {
+    plant app = _app(cors.Options())
+    plant res = app.handle(_req("OPTIONS", "https://a.test"))
+    assert(res.status == 405, "no Access-Control-Request-Method: the app answers, got {res}")
+    assert(not cors.is_preflight(_req("OPTIONS", "")), "no origin")
+}
+
+branch test_private_network() {
+    plant h = _preflight_headers("GET", "")
+    h["access-control-request-private-network"] = "true"
+    plant on = cors.preflight(_req("OPTIONS", "https://a.test", h), cors.Options(private_network: good))
+    assert(on.header("access-control-allow-private-network") == "true", "allowed")
+    plant off = cors.preflight(_req("OPTIONS", "https://a.test", h), cors.Options())
+    assert(off.header("access-control-allow-private-network") == none, "not by default")
+}
+
+branch test_add_to_list() {
+    assert(cors.add_to_list(none, "Origin") == "Origin", "new")
+    assert(cors.add_to_list("accept", "Origin") == "accept, Origin", "added")
+    assert(cors.add_to_list("Accept, origin", "Origin") == "Accept, origin", "already there")
+    assert(cors.add_to_list("*", "Origin") == "*", "star covers it")
+    assert(cors.add_to_list("  ", "Origin") == "Origin", "blank")
+}
+
+# ---- over a real connection ----
+
+branch test_real_server() {
+    plant app = _app(cors.Options(origins: ["https://a.test"]))
+    plant port = app.start(0, host: "127.0.0.1")
+    plant base = "http://127.0.0.1:{port}/api"
+    plant res = http.get(base, headers: {"origin": "https://a.test"})
+    plant pre = http.request("OPTIONS", base, headers: {"origin": "https://a.test", "access-control-request-method": "POST"})
+    app.stop()
+    assert(res.body == "data" and res.header("access-control-allow-origin") == "https://a.test", "got {res.headers}")
+    assert(pre.status == 204 and pre.header("access-control-allow-methods") != none, "got {pre} {pre.headers}")
+}

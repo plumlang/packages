@@ -1,0 +1,55 @@
+## A small JSON API of notes, kept in memory. Run it with `plum run .`:
+##   curl localhost:8080/api/notes
+##   curl -X POST -H 'content-type: application/json' -d '{"text": "water the plum"}' localhost:8080/api/notes
+##   curl localhost:8080/api/notes/1
+
+seed net.http
+seed ./router
+
+tree Notes {
+    items: map[int, str] = {:}
+    next_id: int = 1
+}
+
+plant notes = Notes()
+plant r = router.Router()
+
+r.use((req, next) => {
+    plant res = next(req)
+    drop("{req.method} {req.path} -> {res.status}")
+    return res
+})
+
+r.get("/", (req) => http.text("Notes API: see /api/notes\n"))
+
+r.group("/api/notes", (api) => {
+    api.get("/", (req) => {
+        plant all: list[Json] = []
+        for id, text in notes.items {
+            all.push({"id": id, "text": text})
+        }
+        return http.json(all)
+    })
+    api.get("/:id<int>", (req) => {
+        plant id = router.param_int(req, "id")
+        plant text = notes.items.get(id)
+        if text == none {
+            throw router.HttpError("no note {id}", 404)
+        }
+        return http.json({"id": id, "text": text ?? ""})
+    })
+    api.post("/", (req) => {
+        plant body = router.json_body(req)
+        router.require_fields(body, ["text"])
+        plant id = notes.next_id
+        notes.next_id += 1
+        notes.items[id] = body.get("text").str() ?? ""
+        return router.created({"id": id}, location: "/api/notes/{id}")
+    })
+    api.delete("/:id<int>", (req) => {
+        notes.items.remove(router.param_int(req, "id"))
+        return router.no_content()
+    })
+})
+
+r.listen(8080)

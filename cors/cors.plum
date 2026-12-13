@@ -1,0 +1,173 @@
+## cors: cross-origin resource sharing for `net.http` servers.
+##
+## A browser lets a page on one origin read a response from another only
+## if the response says so with `Access-Control-Allow-*` headers, and asks
+## first (a "preflight" `OPTIONS` request) before anything but simple
+## requests. This middleware answers preflights and adds the headers.
+##
+##     seed net.http
+##     seed cors
+##     plant app = http.server()
+##     app.use(cors.middleware(cors.Options(origins: ["https://app.example.com"])))
+
+seed net.http
+
+## What the middleware allows.
+tree Options {
+    ## The origins that may read responses: exact origins
+    ## (`"https://app.example.com"`), `"*"` for any, or a wildcard for the
+    ## subdomains of a site (`"https://*.example.com"`).
+    origins: list[str] = ["*"]
+    ## Called for an origin that `origins` doesn't list: `good` allows it.
+    allow_origin: (str) -> bool = _deny_origin
+    ## The methods a cross-origin request may use (for preflights).
+    methods: list[str] = ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE"]
+    ## The request headers it may send; empty allows whatever the
+    ## preflight asks for.
+    allow_headers: list[str] = []
+    ## The response headers its page may read, besides the simple ones.
+    expose_headers: list[str] = []
+    ## Allow cookies and HTTP authentication (`Access-Control-Allow-Credentials`).
+    ## Needs `origins` without `"*"`.
+    credentials: bool = bad
+    ## How many seconds a browser may keep a preflight's answer; below 0 leaves it to the browser.
+    max_age: int = -1
+    ## Answer `Access-Control-Request-Private-Network` preflights with yes.
+    private_network: bool = bad
+    ## The status of a preflight answer.
+    preflight_status: int = 204
+}
+
+branch _deny_origin(origin: str) -> bool => bad
+
+## Check options before they are used: a `ValueError` for `credentials`
+## with `"*"`, which browsers refuse, and for malformed origins.
+branch check(options: Options) {
+    if options.credentials and options.origins.contains("*") {
+        throw ValueError("cors: credentials can't be allowed for every origin (\"*\"); list the origins")
+    }
+    for o in options.origins {
+        if o != "*" and o != "null" and not (o.starts_with("http://") or o.starts_with("https://")) {
+            throw ValueError("cors: origin '{o}' should look like https://example.com")
+        }
+        if o.ends_with("/") {
+            throw ValueError("cors: origin '{o}' has a path; an origin is scheme://host[:port]")
+        }
+    }
+}
+
+## Is `origin` (the request's `Origin` header) allowed by `options`?
+branch is_allowed(origin: str, options: Options) -> bool {
+    if origin == "" {
+        return bad
+    }
+    plant given = origin.lower()
+    for o in options.origins {
+        plant want = o.lower()
+        if want == "*" or want == given {
+            return good
+        }
+        if plant star = want.find("://*.") {
+            plant scheme = want[0..star + 3]
+            plant site = want[star + 4..len(want)]  # ".example.com"
+            if given.starts_with(scheme) and given.ends_with(site) {
+                plant host = given[len(scheme)..len(given) - len(site)]
+                if host != "" and not host.contains("/") and not host.contains(":") and not host.contains("@") {
+                    return good
+                }
+            }
+        }
+    }
+    return options.allow_origin(origin)
+}
+
+# Allow every origin with a literal "*" (so caches can share one answer)?
+branch _any_origin(options: Options) -> bool => options.origins.contains("*") and not options.credentials
+
+## `value` added to a comma-separated header such as `Vary`, unless it is
+## already there.
+branch add_to_list(header: str?, value: str) -> str {
+    if plant h = header {
+        for part in h.split(",") {
+            plant p = part.trim().lower()
+            if p == value.lower() or p == "*" {
+                return h
+            }
+        }
+        if h.trim() == "" {
+            return value
+        }
+        return h + ", " + value
+    }
+    return value
+}
+
+## Is the request a CORS preflight: `OPTIONS` with `Origin` and
+## `Access-Control-Request-Method`?
+branch is_preflight(req: http.Request) -> bool {
+    return req.method == "OPTIONS" and req.header("origin") != none and req.header("access-control-request-method") != none
+}
+
+## The answer to a preflight request.
+branch preflight(req: http.Request, options: Options) -> http.Response {
+    plant res = http.Response(options.preflight_status, "", {:})
+    plant origin = req.header("origin") ?? ""
+    if not _any_origin(options) {
+        res.headers["vary"] = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+    }
+    if not is_allowed(origin, options) {
+        return res
+    }
+    res.headers["access-control-allow-origin"] = if _any_origin(options) { "*" } else { origin }
+    if options.credentials {
+        res.headers["access-control-allow-credentials"] = "true"
+    }
+    res.headers["access-control-allow-methods"] = options.methods.map((m) => m.upper()).join(", ")
+    if len(options.allow_headers) > 0 {
+        res.headers["access-control-allow-headers"] = options.allow_headers.join(", ")
+    } else if plant asked = req.header("access-control-request-headers") {
+        if asked.trim() != "" {
+            res.headers["access-control-allow-headers"] = asked
+        }
+    }
+    if options.max_age >= 0 {
+        res.headers["access-control-max-age"] = str(options.max_age)
+    }
+    if options.private_network and req.header("access-control-request-private-network") == "true" {
+        res.headers["access-control-allow-private-network"] = "true"
+    }
+    return res
+}
+
+## Add the CORS headers for `req` to an ordinary response `res`, and
+## return `res`.
+branch apply(req: http.Request, res: http.Response, options: Options) -> http.Response {
+    if not _any_origin(options) {
+        res.headers["vary"] = add_to_list(res.headers.get("vary"), "Origin")
+    }
+    plant origin = req.header("origin") ?? ""
+    if not is_allowed(origin, options) {
+        return res
+    }
+    res.headers["access-control-allow-origin"] = if _any_origin(options) { "*" } else { origin }
+    if options.credentials {
+        res.headers["access-control-allow-credentials"] = "true"
+    }
+    if len(options.expose_headers) > 0 {
+        res.headers["access-control-expose-headers"] = options.expose_headers.join(", ")
+    }
+    return res
+}
+
+## Middleware for `app.use`: answers preflights itself, and adds the CORS
+## headers to every other response. Throws a `ValueError` for options
+## `check` refuses.
+branch middleware(options: Options = Options()) -> (http.Request, (http.Request) -> http.Response) -> http.Response {
+    check(options)
+    return (req: http.Request, next: (http.Request) -> http.Response) => {
+        if is_preflight(req) {
+            return preflight(req, options)
+        }
+        return apply(req, next(req), options)
+    }
+}

@@ -1,0 +1,305 @@
+seed test
+seed net.http
+seed ./router
+
+branch _req(method: str, path: str, body: str = "", headers: map[str, str] = {:}) -> http.Request {
+    plant req = http.Request(method, path, body: body)
+    for k, v in headers {
+        req.headers[k] = v
+    }
+    return req
+}
+
+branch _echo(req: http.Request) -> http.Response {
+    plant keys = req.params.keys().sorted()
+    plant parts: list[str] = []
+    for k in keys {
+        parts.push("{k}={req.params[k]}")
+    }
+    return http.text(parts.join(","))
+}
+
+branch _quiet() -> router.Router => router.Router(log_errors: bad)
+
+# ---- matching ----
+
+branch test_literal_and_params() {
+    plant r = _quiet()
+    r.get("/", (req) => http.text("home"))
+    r.get("/users/:id", _echo)
+    r.get("/users/:id/posts/:post", _echo)
+    assert(r.handle(_req("GET", "/")).body == "home", "root")
+    assert(r.handle(_req("GET", "/users/7")).body == "id=7", "one param")
+    assert(r.handle(_req("GET", "/users/7/")).body == "id=7", "a trailing slash is ignored")
+    assert(r.handle(_req("GET", "/users/ada/posts/3")).body == "id=ada,post=3", "two params")
+    assert(r.handle(_req("GET", "/users/a%20b")).body == "id=a b", "decoded")
+    assert(r.handle(_req("GET", "/users")).status == 404, "missing param")
+    assert(r.handle(_req("GET", "/users/7/posts")).status == 404, "too short")
+    assert(r.handle(_req("GET", "/users/7/x/y/z")).status == 404, "too long")
+}
+
+branch test_typed_params() {
+    plant r = _quiet()
+    r.get("/n/:id<int>", _echo)
+    r.get("/n/:name<alpha>", (req) => http.text("alpha {req.params["name"]}"))
+    r.get("/u/:id<uuid>", _echo)
+    r.get("/h/:h<hex>", _echo)
+    r.get("/s/:s<slug>", _echo)
+    r.get("/a/:a<alnum>", _echo)
+    assert(r.handle(_req("GET", "/n/42")).body == "id=42", "int")
+    assert(r.handle(_req("GET", "/n/-3")).body == "id=-3", "negative int")
+    assert(r.handle(_req("GET", "/n/abc")).body == "alpha abc", "falls through to alpha")
+    assert(r.handle(_req("GET", "/n/a1")).status == 404, "neither")
+    assert(r.handle(_req("GET", "/u/0190a2b4-7c1d-7e3f-8a9b-0123456789ab")).status == 200, "uuid")
+    assert(r.handle(_req("GET", "/u/0190a2b4")).status == 404, "not a uuid")
+    assert(r.handle(_req("GET", "/h/DEADbeef")).status == 200 and r.handle(_req("GET", "/h/xyz")).status == 404, "hex")
+    assert(r.handle(_req("GET", "/s/my-post_1")).status == 200 and r.handle(_req("GET", "/s/My-Post")).status == 404, "slug")
+    assert(r.handle(_req("GET", "/a/abc123")).status == 200 and r.handle(_req("GET", "/a/a-b")).status == 404, "alnum")
+}
+
+branch test_optional_and_wildcard() {
+    plant r = _quiet()
+    r.get("/list/:page<int>?", _echo)
+    r.get("/files/*path", _echo)
+    r.get("/any/*", _echo)
+    assert(r.handle(_req("GET", "/list")).body == "", "no page")
+    assert(r.handle(_req("GET", "/list/3")).body == "page=3", "page")
+    assert(r.handle(_req("GET", "/list/x")).status == 404, "typed optional")
+    assert(r.handle(_req("GET", "/files/a/b/c.txt")).body == "path=a/b/c.txt", "rest")
+    assert(r.handle(_req("GET", "/files")).body == "path=", "empty rest")
+    assert(r.handle(_req("GET", "/any/x/y")).body == "*=x/y", "unnamed wildcard")
+}
+
+branch test_order_and_strict_slash() {
+    plant r = _quiet()
+    r.get("/users/me", (req) => http.text("me"))
+    r.get("/users/:id", _echo)
+    assert(r.handle(_req("GET", "/users/me")).body == "me", "first added wins")
+    plant strict = router.Router(strict_slash: good, log_errors: bad)
+    strict.get("/a", (req) => http.text("a"))
+    assert(strict.handle(_req("GET", "/a/")).status == 404, "strict")
+    assert(strict.handle(_req("GET", "/a")).status == 200, "strict exact")
+}
+
+branch test_bad_patterns() {
+    plant bad_patterns = ["users", "/a/*/b", "/:id<number>", "/:id<int", "/:", "/:a?/b", "/:a/:a"]
+    for p in bad_patterns {
+        plant r = _quiet()
+        plant e = test.throws(() => {
+            r.get(p, _echo)
+        })
+        assert(e is ValueError, "'{p}': got {type_of(e)}")
+    }
+    plant r = _quiet()
+    plant e = test.throws(() => {
+        r.group("/files/*")
+    })
+    assert(e is ValueError, "wildcard group")
+    plant g = r.group("/u/:id")
+    plant e2 = test.throws(() => {
+        g.get("/x/:id", _echo)
+    })
+    assert(e2.message.contains("comes twice"), "a param clashing with the group's: {e2.message}")
+}
+
+# ---- methods ----
+
+branch test_methods_404_405_head_options() {
+    plant r = _quiet()
+    r.get("/items", (req) => http.text("list"))
+    r.post("/items", (req) => http.text("made", status: 201))
+    r.any("/ping", (req) => http.text("pong {req.method}"))
+    assert(r.handle(_req("POST", "/items")).status == 201, "post")
+    plant head = r.handle(_req("HEAD", "/items"))
+    assert(head.status == 200, "head uses get")
+    plant no = r.handle(_req("DELETE", "/items"))
+    assert(no.status == 405, "405: {no}")
+    assert(no.header("allow") == "GET, HEAD, POST, OPTIONS", "allow: {no.header("allow")}")
+    assert(no.json().get("error").str() == "DELETE isn't allowed here; use GET, HEAD, POST, OPTIONS", "body {no.body}")
+    plant opt = r.handle(_req("OPTIONS", "/items"))
+    assert(opt.status == 204 and opt.header("allow") == "GET, HEAD, POST, OPTIONS", "options: {opt}")
+    plant missing = r.handle(_req("GET", "/nothing"))
+    assert(missing.status == 404 and missing.json().get("error").str() == "no route for GET /nothing", "404 {missing.body}")
+    assert(r.handle(_req("PATCH", "/ping")).body == "pong PATCH", "any")
+    assert(r.handle(_req("OPTIONS", "/ping")).body == "pong OPTIONS", "any answers options too")
+}
+
+branch test_explicit_options_route_and_custom_not_found() {
+    plant r = router.Router(not_found: _plain_404, log_errors: bad)
+    r.options("/x", (req) => http.text("my options"))
+    r.put("/x", (req) => http.text("put"))
+    assert(r.handle(_req("OPTIONS", "/x")).body == "my options", "explicit options")
+    plant nf = r.handle(_req("GET", "/nope"))
+    assert(nf.status == 404 and nf.body == "nothing at /nope", "custom 404: {nf.body}")
+}
+
+branch _plain_404(req: http.Request) -> http.Response => http.text("nothing at {req.path}", status: 404)
+
+# ---- middleware and groups ----
+
+tree Log {
+    lines: list[str] = []
+}
+
+branch test_middleware_order_and_groups() {
+    plant log = Log()
+    plant r = _quiet()
+    r.use((req, next) => {
+        log.lines.push("outer in")
+        plant res = next(req)
+        log.lines.push("outer out {res.status}")
+        return res
+    })
+    r.get("/", (req) => {
+        log.lines.push("home")
+        return http.text("home")
+    })
+    plant api = r.group("/api", (g) => {
+        g.use((req, next) => {
+            log.lines.push("api in")
+            return next(req).with_header("x-api", "1")
+        })
+        g.get("/items/:id", (req) => {
+            log.lines.push("item {req.params["id"]}")
+            return http.text("item")
+        })
+    })
+    api.group("/v2", (v2) => {
+        v2.get("/items", (req) => http.text("v2 items"))
+    })
+    plant home = r.handle(_req("GET", "/"))
+    assert(home.header("x-api") == none, "group middleware stays in the group")
+    plant item = r.handle(_req("GET", "/api/items/9"))
+    assert(item.header("x-api") == "1", "group middleware ran")
+    assert(r.handle(_req("GET", "/api/v2/items")).header("x-api") == "1", "nested group gets its parent's middleware")
+    r.handle(_req("GET", "/missing"))
+    assert(log.lines == ["outer in", "home", "outer out 200", "outer in", "api in", "item 9", "outer out 200", "outer in", "api in", "outer out 200", "outer in", "outer out 404"], "got {log.lines}")
+    assert(r.routes() == ["GET /", "GET /api/items/:id", "GET /api/v2/items"], "routes {r.routes()}")
+}
+
+branch test_middleware_can_answer_and_group_params() {
+    plant r = _quiet()
+    plant admin = r.group("/admin")
+    admin.use((req, next) => {
+        if req.header("x-token") != "secret" {
+            return router.error_response(401, "who are you?")
+        }
+        return next(req)
+    })
+    admin.get("/stats", (req) => http.text("stats"))
+    r.group("/orgs/:org<slug>").get("/repos/:repo", _echo)
+    assert(r.handle(_req("GET", "/admin/stats")).status == 401, "refused")
+    assert(r.handle(_req("GET", "/admin/stats", headers: {"x-token": "secret"})).body == "stats", "allowed")
+    assert(r.handle(_req("GET", "/orgs/plum-lang/repos/core")).body == "org=plum-lang,repo=core", "group params")
+}
+
+branch test_chain_per_route() {
+    plant r = _quiet()
+    plant tag = (req: http.Request, next: (http.Request) -> http.Response) => next(req).with_header("x-tag", "t")
+    r.get("/t", router.chain([tag], (req) => http.text("tagged")))
+    plant res = r.handle(_req("GET", "/t"))
+    assert(res.body == "tagged" and res.header("x-tag") == "t", "chained")
+}
+
+# ---- errors ----
+
+branch test_errors_become_responses() {
+    plant r = _quiet()
+    r.get("/teapot", (req) => {
+        throw router.HttpError("short and stout", 418)
+    })
+    r.get("/boom", (req) => {
+        plant xs = [1]
+        return http.text("{xs[5]}")
+    })
+    plant tea = r.handle(_req("GET", "/teapot"))
+    assert(tea.status == 418 and tea.json().get("error").str() == "short and stout", "http error {tea.body}")
+    plant boom = r.handle(_req("GET", "/boom"))
+    assert(boom.status == 500 and boom.json().get("error").str() == "internal server error", "500 hides details: {boom.body}")
+    assert(router.status_of(ValueError("x")) == 500 and router.status_of(router.HttpError("x", 409)) == 409, "status_of")
+}
+
+branch _custom_error(req: http.Request, f: router.Failure) -> http.Response => http.text("oops: {f.message} ({f.error_type})", status: f.status)
+
+branch test_custom_error_handler() {
+    plant r = router.Router(on_error: _custom_error, log_errors: bad)
+    r.get("/x", (req) => {
+        throw router.HttpError("gone", 410)
+    })
+    plant res = r.handle(_req("GET", "/x"))
+    assert(res.status == 410 and res.body == "oops: gone (HttpError)", "got {res} {res.body}")
+}
+
+# ---- helpers ----
+
+branch test_param_and_query_int() {
+    plant r = _quiet()
+    r.get("/p/:id", (req) => http.text("{router.param_int(req, "id") + router.query_int(req, "add", 0)}"))
+    assert(r.handle(_req("GET", "/p/40")).body == "40", "default query")
+    plant req = _req("GET", "/p/40")
+    req.query["add"] = "2"
+    assert(r.handle(req).body == "42", "query")
+    plant bad_query = _req("GET", "/p/1")
+    bad_query.query["add"] = "two"
+    assert(r.handle(bad_query).status == 400, "bad query int")
+    assert(r.handle(_req("GET", "/p/x")).status == 400, "bad param int")
+}
+
+branch test_json_body_and_require_fields() {
+    plant r = _quiet()
+    r.post("/notes", (req) => {
+        plant body = router.json_body(req)
+        router.require_fields(body, ["title", "text"])
+        return router.created({"title": body.get("title")}, location: "/notes/1")
+    })
+    r.delete("/notes/:id", (req) => router.no_content())
+    plant ok = r.handle(_req("POST", "/notes", "\{\"title\": \"a\", \"text\": \"b\"\}", {"content-type": "application/json"}))
+    assert(ok.status == 201 and ok.header("location") == "/notes/1", "created {ok} {ok.body}")
+    assert(ok.json().get("title").str() == "a", "body {ok.body}")
+    plant missing = r.handle(_req("POST", "/notes", "\{\"title\": \"a\"\}"))
+    assert(missing.status == 400 and missing.json().get("error").str() == "missing field: text", "missing {missing.body}")
+    plant two = r.handle(_req("POST", "/notes", "\{\}"))
+    assert(two.json().get("error").str() == "missing fields: title, text", "two {two.body}")
+    assert(r.handle(_req("POST", "/notes", "[1]")).status == 400, "not an object")
+    assert(r.handle(_req("POST", "/notes", "\{oops")).status == 400, "bad json")
+    assert(r.handle(_req("POST", "/notes", "")).status == 400, "empty")
+    assert(r.handle(_req("POST", "/notes", "a=1", {"content-type": "application/x-www-form-urlencoded"})).status == 415, "not json")
+    plant gone = r.handle(_req("DELETE", "/notes/1"))
+    assert(gone.status == 204 and gone.body == "", "no content")
+}
+
+branch test_allow_header() {
+    assert(router.allow_header(["POST"]) == "POST, OPTIONS", "post")
+    assert(router.allow_header(["GET", "GET", "OPTIONS"]) == "GET, HEAD, OPTIONS", "dedup")
+    assert(router.allow_header(["*"]).contains("DELETE"), "any")
+}
+
+# ---- over a real server ----
+
+branch test_real_server_and_middleware_mode() {
+    plant r = router.Router(log_errors: bad)
+    r.get("/hello/:name", (req) => http.text("hello {req.params["name"]}"))
+    r.post("/echo", (req) => http.json(router.json_body(req)))
+    plant port = r.start(0, host: "127.0.0.1")
+    plant base = "http://127.0.0.1:{port}"
+    plant hello = http.get(base + "/hello/plum")
+    plant echo = http.post_json(base + "/echo", {"a": [1, 2]})
+    plant no = http.request("PUT", base + "/hello/x")
+    plant head = http.request("HEAD", base + "/hello/x")
+    assert(hello.body == "hello plum", "get: {hello.body}")
+    assert(echo.json().get("a").at(1).int() == 2, "post json: {echo.body}")
+    assert(no.status == 405 and no.header("allow") == "GET, HEAD, OPTIONS", "405 over the wire: {no.headers}")
+    assert(head.status == 200 and head.body == "", "head")
+
+    # inside a server with routes of its own
+    plant app = http.server()
+    app.log_errors = bad
+    app.use(r.middleware())
+    app.get("/server-route", (req) => http.text("server"))
+    plant port2 = app.start(0, host: "127.0.0.1")
+    plant base2 = "http://127.0.0.1:{port2}"
+    plant a = http.get(base2 + "/hello/x")
+    plant b = http.get(base2 + "/server-route")
+    plant c = http.get(base2 + "/nowhere")
+    assert(a.body == "hello x" and b.body == "server" and c.status == 404, "{a.body} {b.body} {c}")
+}

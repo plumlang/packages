@@ -17,6 +17,7 @@ plum add slugify
 | [base32](base32/) | Base32 encoding (RFC 4648): the standard and extended hex alphabets, and Crockford's for bytes and numbers. |
 | [base58](base58/) | Base58 and Base58Check encoding in the Bitcoin, Flickr and Ripple alphabets. |
 | [colour](colour/) | Colours: hex, RGB, HSL and HSV, CSS colour strings and the 148 named colours, lighten, mix and invert, WCAG contrast ratios. |
+| [cors](cors/) | Cross-origin resource sharing (CORS) middleware for `net.http`: allowed origins with wildcards, preflight requests, credentials, exposed headers and max age. |
 | [figlet](figlet/) | ASCII-art banners: two built-in fonts covering all printable ASCII, and FIGlet .flf fonts with full width, kerning and smushing like the figlet program. |
 | [frontmatter](frontmatter/) | Split YAML (a documented subset), TOML or JSON front matter from Markdown documents, read it as Json, and write it back. |
 | [fuzzy](fuzzy/) | Fuzzy string matching: Levenshtein and Damerau (OSA) distances, Jaro and Jaro-Winkler similarity, and ranked fuzzy search with did-you-mean suggestions. |
@@ -29,7 +30,9 @@ plum add slugify
 | [lru-cache](lru-cache/) | A bounded least-recently-used cache from str keys to Json values, with constant-time operations and hit, miss and eviction counts. |
 | [matrix](matrix/) | Dense float matrices and vectors: arithmetic, transpose, determinant, inverse, rank, powers and solving linear systems with partial pivoting. |
 | [roman](roman/) | Roman numerals: encode and decode 1 to 3999, with validation that says what is wrong. |
+| [router](router/) | Express-style routing for `net.http`: typed, optional and wildcard parameters, groups with their own middleware, 404 and 405 with `Allow`, errors as JSON, and JSON API helpers. |
 | [slugify](slugify/) | Text to URL slugs: lowercase ASCII words joined by `-`, accents folded. |
+| [static-files](static-files/) | Serve a folder over `net.http` safely: no path traversal or dotfiles, content types, `ETag` and 304, Range requests, `Cache-Control`, `index.html` and single-page-app fallback. |
 | [trie](trie/) | A prefix tree of words: insert, lookup, remove, prefix search, counting and weighted autocomplete. |
 | [validate](validate/) | Check emails, URLs, IPv4 and IPv6 addresses, host names, UUIDs and ISO 8601 dates and times, with the reason when one is wrong. |
 
