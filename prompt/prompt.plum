@@ -1,0 +1,426 @@
+## prompt: ask questions on the terminal and get checked answers.
+##
+##     seed prompt
+##     plant name = prompt.ask("Your name", default: "Ada")
+##     if prompt.confirm("Plant a tree?", default: good) {
+##         plant tree_kind = prompt.choice("Which?", ["plum", "damson", "greengage"])
+##         plant count = prompt.integer("How many?", min: 1, max: 10)
+##     }
+##
+## A bad answer gets a short message and the question again. When the
+## input ends (Ctrl-D, or a pipe runs dry), a `PromptError` is thrown.
+
+seed io
+
+## The input ended, or too many answers were wrong.
+tree PromptError : Error {}
+
+## A check on an answer: "" if it's fine, else what's wrong with it.
+## `ask` takes one as `validate`.
+branch ok(answer: str) -> str => ""
+
+## A check that the answer isn't empty (or only spaces).
+branch not_empty(answer: str) -> str => if answer.trim() == "" { "Please give an answer." } else { "" }
+
+## A check that the answer has at least `n` characters.
+branch min_length(n: int) -> (str) -> str {
+    return (answer: str) => if len(answer) < n { "Please use at least {n} characters." } else { "" }
+}
+
+## A check that the answer has at most `n` characters.
+branch max_length(n: int) -> (str) -> str {
+    return (answer: str) => if len(answer) > n { "Please use at most {n} characters." } else { "" }
+}
+
+## A check that the answer is one of `allowed` (exactly).
+branch one_of(allowed: list[str]) -> (str) -> str {
+    return (answer: str) => if allowed.contains(answer) { "" } else { "Please answer one of: {allowed.join(", ")}." }
+}
+
+## A check that passes when every one of `checks` passes; the first
+## message otherwise.
+branch all_of(checks: list[(str) -> str]) -> (str) -> str {
+    return (answer: str) => _first_failure(checks, answer)
+}
+
+branch _first_failure(checks: list[(str) -> str], answer: str) -> str {
+    for c in checks {
+        plant m = c(answer)
+        if m != "" {
+            return m
+        }
+    }
+    return ""
+}
+
+# The defaults for a Prompter's input and output. (Named functions, not
+# lambdas: a lambda as a field's default crashes plum 2.3.0 when the tree
+# is built inside a function.)
+branch _read_line() -> str? => io.read_line()
+
+branch _write(text: str) {
+    io.write(text)
+    io.flush()
+}
+
+## Asks questions: reads answers from `input` and writes questions to
+## `output` (standard input and output unless you give others, as tests
+## do). The module's functions (`prompt.ask`, ...) use one of these.
+tree Prompter {
+    ## Gives the next line typed, without its line break; none at the end.
+    input: () -> str? = _read_line
+    ## Writes text, as it is.
+    output: (str) -> none = _write
+    ## How many answers to take before giving up with a PromptError; 0
+    ## asks until the input ends.
+    attempts: int = 0
+    ## Put before the message about a bad answer.
+    error_mark: str = "  ✘ "
+
+    # The next answer, trimmed of the line break; throws at the end.
+    branch _answer(shown: str) -> str {
+        self.output(shown)
+        if plant line = self.input() {
+            return line.trim_end()
+        }
+        self.output("\n")
+        throw PromptError("no answer: the input ended")
+    }
+
+    branch _complain(message: str, tries: int) {
+        self.output(self.error_mark + message + "\n")
+        if self.attempts > 0 and tries >= self.attempts {
+            throw PromptError("no good answer after {tries} tries: {message}")
+        }
+    }
+
+    ## Ask for text. An empty answer takes `default` when there is one; it
+    ## is then checked like any other. `validate` returns "" for a good
+    ## answer, else the message to show.
+    branch ask(question: str, default: str? = none, validate: (str) -> str = ok) -> str {
+        plant shown = question
+        if plant d = default {
+            shown += " [{d}]"
+        }
+        shown += ": "
+        plant tries = 0
+        while good {
+            plant answer = self._answer(shown)
+            tries += 1
+            if answer.trim() == "" {
+                if plant d = default {
+                    answer = d
+                }
+            }
+            plant problem = validate(answer)
+            if problem == "" {
+                return answer
+            }
+            self._complain(problem, tries)
+        }
+    }
+
+    ## Ask a yes-or-no question: y, yes, n or no, in any case. An empty
+    ## answer takes `default`, shown as [Y/n] or [y/N]; without one, [y/n]
+    ## and an answer is needed.
+    branch confirm(question: str, default: bool? = none) -> bool {
+        plant hint = "[y/n]"
+        if plant d = default {
+            hint = if d { "[Y/n]" } else { "[y/N]" }
+        }
+        plant tries = 0
+        while good {
+            plant answer = self._answer("{question} {hint} ").trim().lower()
+            tries += 1
+            if answer == "y" or answer == "yes" {
+                return good
+            }
+            if answer == "n" or answer == "no" {
+                return bad
+            }
+            if answer == "" {
+                if plant d = default {
+                    return d
+                }
+            }
+            self._complain("Please answer yes or no.", tries)
+        }
+    }
+
+    ## Ask for one of `options`, listed with numbers. The answer may be
+    ## the number, the option itself, or the start of just one option, in
+    ## any case. An empty answer takes the option at `default` (a 0-based
+    ## index). Gives the index chosen.
+    branch choice_index(question: str, options: list[str], default: int? = none) -> int {
+        _check_options(options, default)
+        plant lines = [question]
+        for i in 0..len(options) {
+            plant mark = if default == i { "*" } else { " " }
+            lines.push(" {mark}{str(i + 1).pad_start(len(str(len(options))))}) {options[i]}")
+        }
+        self.output(lines.join("\n") + "\n")
+        plant shown = "Choose 1-{len(options)}"
+        if plant d = default {
+            shown += " [{d + 1}]"
+        }
+        shown += ": "
+        plant tries = 0
+        while good {
+            plant answer = self._answer(shown).trim()
+            tries += 1
+            if answer == "" {
+                if plant d = default {
+                    return d
+                }
+                self._complain("Please choose one.", tries)
+                continue
+            }
+            plant found = _pick(answer, options)
+            if found >= 0 {
+                return found
+            }
+            self._complain(if found == -2 { "'{answer}' could be more than one; please type more." } else { "Please choose a number from 1 to {len(options)}." }, tries)
+        }
+    }
+
+    ## Like `choice_index`, but gives the option chosen.
+    branch choice(question: str, options: list[str], default: int? = none) -> str {
+        return options[self.choice_index(question, options, default)]
+    }
+
+    ## Ask for any number of `options` at once: numbers or options separated
+    ## by commas or spaces ("1, 3", "plum damson"), or "all". An empty answer
+    ## takes `defaults` (0-based indexes), or, with `required`, asks again.
+    ## Gives the indexes chosen, in the order of the options.
+    branch choices_index(question: str, options: list[str], defaults: list[int] = [], required: bool = bad) -> list[int] {
+        _check_options(options, none)
+        for d in defaults {
+            _check_options(options, d)
+        }
+        plant lines = [question]
+        for i in 0..len(options) {
+            plant mark = if defaults.contains(i) { "*" } else { " " }
+            lines.push(" {mark}{str(i + 1).pad_start(len(str(len(options))))}) {options[i]}")
+        }
+        self.output(lines.join("\n") + "\n")
+        plant tries = 0
+        while good {
+            plant answer = self._answer("Choose any (e.g. 1,3 or all): ").trim()
+            tries += 1
+            if answer == "" {
+                if len(defaults) > 0 or not required {
+                    return defaults.sorted()
+                }
+                self._complain("Please choose at least one.", tries)
+                continue
+            }
+            if answer.lower() == "all" {
+                plant every: list[int] = []
+                for i in 0..len(options) {
+                    every.push(i)
+                }
+                return every
+            }
+            plant picked: list[int] = []
+            plant problem = ""
+            for word in answer.replace(",", " ").split() {
+                plant found = _pick(word, options)
+                if found < 0 {
+                    problem = "'{word}' isn't one of the choices."
+                    break
+                }
+                if not picked.contains(found) {
+                    picked.push(found)
+                }
+            }
+            if problem == "" {
+                plant out: list[int] = []
+                for i in 0..len(options) {
+                    if picked.contains(i) {
+                        out.push(i)
+                    }
+                }
+                return out
+            }
+            self._complain(problem, tries)
+        }
+    }
+
+    ## Like `choices_index`, but gives the options chosen.
+    branch choices(question: str, options: list[str], defaults: list[int] = [], required: bool = bad) -> list[str] {
+        plant out: list[str] = []
+        for i in self.choices_index(question, options, defaults, required) {
+            out.push(options[i])
+        }
+        return out
+    }
+
+    ## Ask for a whole number, from `min` to `max` when given.
+    branch integer(question: str, default: int? = none, min: int? = none, max: int? = none) -> int {
+        plant shown = question + _range(_int_text(min), _int_text(max))
+        if plant d = default {
+            shown += " [{d}]"
+        }
+        shown += ": "
+        plant tries = 0
+        while good {
+            plant answer = self._answer(shown).trim().replace("_", "")
+            tries += 1
+            plant value: int? = none
+            if answer == "" {
+                value = default
+            } else {
+                value = try int(answer)
+            }
+            if plant v = value {
+                plant problem = _out_of_range(v, _as_float(min), _as_float(max), _int_text(min), _int_text(max))
+                if problem == "" {
+                    return v
+                }
+                self._complain(problem, tries)
+            } else {
+                self._complain("Please give a whole number.", tries)
+            }
+        }
+    }
+
+    ## Ask for a number (`2`, `2.5`, `-1e3`), from `min` to `max` when given.
+    branch number(question: str, default: float? = none, min: float? = none, max: float? = none) -> float {
+        plant shown = question + _range(_float_text(min), _float_text(max))
+        if plant d = default {
+            shown += " [{d}]"
+        }
+        shown += ": "
+        plant tries = 0
+        while good {
+            plant answer = self._answer(shown).trim()
+            tries += 1
+            plant value: float? = none
+            if answer == "" {
+                value = default
+            } else {
+                value = try float(answer)
+            }
+            if plant v = value {
+                plant problem = _out_of_range(v, min, max, _float_text(min), _float_text(max))
+                if problem == "" {
+                    return v
+                }
+                self._complain(problem, tries)
+            } else {
+                self._complain("Please give a number.", tries)
+            }
+        }
+    }
+}
+
+# The index of the option the answer names; -1 for none, -2 for several.
+branch _pick(answer: str, options: list[str]) -> int {
+    plant n = try int(answer)
+    if plant i = n {
+        return if i >= 1 and i <= len(options) { i - 1 } else { -1 }
+    }
+    plant low = answer.lower()
+    for i in 0..len(options) {
+        if options[i].lower() == low {
+            return i
+        }
+    }
+    plant found = -1
+    for i in 0..len(options) {
+        if options[i].lower().starts_with(low) {
+            if found >= 0 {
+                return -2
+            }
+            found = i
+        }
+    }
+    return found
+}
+
+branch _check_options(options: list[str], default: int?) {
+    if len(options) == 0 {
+        throw ValueError("there's nothing to choose from")
+    }
+    if plant d = default {
+        if d < 0 or d >= len(options) {
+            throw ValueError("the default {d} isn't an option (0 to {len(options) - 1})")
+        }
+    }
+}
+
+branch _int_text(n: int?) -> str {
+    if plant v = n {
+        return str(v)
+    }
+    return ""
+}
+
+branch _float_text(n: float?) -> str {
+    if plant v = n {
+        return str(v)
+    }
+    return ""
+}
+
+branch _as_float(n: int?) -> float? {
+    if plant v = n {
+        return float(v)
+    }
+    return none
+}
+
+branch _range(lo: str, hi: str) -> str {
+    if lo != "" and hi != "" {
+        return " ({lo}-{hi})"
+    }
+    if lo != "" {
+        return " (at least {lo})"
+    }
+    if hi != "" {
+        return " (at most {hi})"
+    }
+    return ""
+}
+
+branch _out_of_range(v: float, lo: float?, hi: float?, lo_text: str, hi_text: str) -> str {
+    if plant l = lo {
+        if v < l {
+            return "Please give a number of at least {lo_text}."
+        }
+    }
+    if plant h = hi {
+        if v > h {
+            return "Please give a number of at most {hi_text}."
+        }
+    }
+    return ""
+}
+
+# ---- on standard input and output ----
+
+plant _std = Prompter()
+
+## Ask for text on standard input; see `Prompter.ask`.
+branch ask(question: str, default: str? = none, validate: (str) -> str = ok) -> str => _std.ask(question, default, validate)
+
+## Ask a yes-or-no question; see `Prompter.confirm`.
+branch confirm(question: str, default: bool? = none) -> bool => _std.confirm(question, default)
+
+## Ask for one of `options`, giving the option; see `Prompter.choice_index`.
+branch choice(question: str, options: list[str], default: int? = none) -> str => _std.choice(question, options, default)
+
+## Ask for one of `options`, giving its index.
+branch choice_index(question: str, options: list[str], default: int? = none) -> int => _std.choice_index(question, options, default)
+
+## Ask for any number of `options`, giving the options.
+branch choices(question: str, options: list[str], defaults: list[int] = [], required: bool = bad) -> list[str] => _std.choices(question, options, defaults, required)
+
+## Ask for any number of `options`, giving their indexes.
+branch choices_index(question: str, options: list[str], defaults: list[int] = [], required: bool = bad) -> list[int] => _std.choices_index(question, options, defaults, required)
+
+## Ask for a whole number; see `Prompter.integer`.
+branch integer(question: str, default: int? = none, min: int? = none, max: int? = none) -> int => _std.integer(question, default, min, max)
+
+## Ask for a number; see `Prompter.number`.
+branch number(question: str, default: float? = none, min: float? = none, max: float? = none) -> float => _std.number(question, default, min, max)
