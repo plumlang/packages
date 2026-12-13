@@ -1,0 +1,227 @@
+seed test
+seed hash
+seed ./qrcode
+seed ./qrcode { Ecc, QrCode }
+
+# Known answers: the SHA-256 of the module rows ("1" dark, "0" light,
+# joined by "\n"), from Nayuki's reference QR Code generator in byte mode
+# with the same level and no boost, and with forced masks also from
+# python-qrcode.
+
+branch _digest(code: QrCode) -> str => hash.sha256(code.rows().join("\n"))
+
+branch _expect(text: str, ecc: Ecc, mask: int, version: int, want_version: int, want_mask: int, want: str) {
+    plant code = qrcode.encode(text, ecc: ecc, mask: mask, min_version: version)
+    assert(code.version == want_version, "{text}: version {code.version}, want {want_version}")
+    assert(code.mask == want_mask, "{text}: mask {code.mask}, want {want_mask}")
+    assert(code.size == 17 + 4 * want_version, "{text}: size {code.size}")
+    plant got = _digest(code)
+    assert(got == want, "{text}: digest {got}, want {want}")
+}
+
+branch test_hello_world_every_level() {
+    _expect("HELLO WORLD", Ecc.L, -1, 1, 1, 0, "fcf618c7c5eff92bae86e504a81a125d4a53264770b891c0ac7c3e3da17c73c6")
+    _expect("HELLO WORLD", Ecc.M, -1, 1, 1, 4, "2d21897bf5a7ac606d02da07bdd5e7f02a8b90097f12404b1f7d764f18ef618c")
+    _expect("HELLO WORLD", Ecc.Q, -1, 1, 1, 7, "37f15f65c379cd70a87010f7f75eaebaddaf3c0809c0f5ba46e8ef5fa3d5c047")
+    _expect("HELLO WORLD", Ecc.H, -1, 1, 2, 3, "c786977d15ebe5b21ec6bbf276008659b177327af314ce69bc76574078d09b97")
+}
+
+branch test_whole_matrix_version_1() {
+    plant want = [
+        "111111101001001111111",
+        "100000100100001000001",
+        "101110101001001011101",
+        "101110101011001011101",
+        "101110100110101011101",
+        "100000101101001000001",
+        "111111101010101111111",
+        "000000001011100000000",
+        "010101111001111101101",
+        "001111000100001100010",
+        "010010110101100101101",
+        "101110010111101011011",
+        "010110101011011110100",
+        "000000001100100010100",
+        "111111101101001111110",
+        "100000101111100100001",
+        "101110100100111000110",
+        "101110101010000111111",
+        "101110100010101010101",
+        "100000101011010000000",
+        "111111100010100101110",
+    ]
+    plant rows = qrcode.encode("HELLO WORLD", ecc: Ecc.Q).rows()
+    for y, row in want.enumerate() {
+        assert(rows[y] == row, "row {y}: {rows[y]}, want {row}")
+    }
+}
+
+branch test_urls_and_utf8() {
+    _expect("https://plum.elixpo.com", Ecc.M, -1, 1, 2, 2, "77fdf189f8b9ff740ae34af47bce844921335205c9010c9f51845b90663a247e")
+    _expect("https://plum.elixpo.com", Ecc.H, 2, 1, 3, 2, "ed4056990ea0d2fc3bfa410bf5adbc0f219582ef2bfd5a1cd75aa1652d66fc1e")
+    _expect("héllo wörld ✓", Ecc.Q, -1, 1, 2, 3, "ada84f9976f2c17e9fc0a18d872a4d56eccc9de71de4b9c40741e60e97e7bfa9")
+}
+
+branch test_empty_and_forced_mask() {
+    _expect("", Ecc.L, -1, 1, 1, 0, "4ce260f1891fd1b827103e74ba1bc3c445e9a9c336d6d5a0e03656ccb28da00e")
+    _expect("a", Ecc.H, 7, 1, 1, 7, "e0cf974b485a235bec9221e774d77f706b52d896a560e7a4f94d06c47bee8b7e")
+}
+
+branch test_larger_versions() {
+    _expect("x".repeat(100), Ecc.M, -1, 1, 6, 3, "57004a2bb35957246a073ef9a2af820364ea0c68f35d4dbb79b48b892f5e4fd7")
+    _expect("Lorem ipsum ".repeat(40), Ecc.Q, -1, 1, 20, 2, "66b20f7f3add107ea0adce7be79dea1447b6cccfb802d4cb6ee8ff2fe1631f97")
+}
+
+branch test_version_information() {
+    _expect("version test", Ecc.M, 5, 7, 7, 5, "f87fe63e7ed7b702f582b971c26716d600fb0cb23e31fa57973aabed9e9be53e")
+    _expect("version test", Ecc.L, -1, 40, 40, 4, "ec6c4f1d96cf04b708519ef0d5db93844fb3a56bedd57c84245a89e2c2424c34")
+}
+
+branch test_largest_code() {
+    plant text = "0123456789".repeat(295) + "abc"
+    assert(len(text) == qrcode.capacity(40, Ecc.L))
+    _expect(text, Ecc.L, -1, 1, 40, 2, "441018435f1089b45fa39c6282f84330453dd016798d5b61a7b321b56b4d71a1")
+}
+
+branch test_too_long() {
+    plant e = test.throws(() => {
+        qrcode.encode("x".repeat(2954), ecc: Ecc.L)
+    })
+    assert(e is ValueError, "got {type_of(e)}")
+    assert(e.message.contains("2954 bytes"), e.message)
+    plant e2 = test.throws(() => {
+        qrcode.encode("x".repeat(20), ecc: Ecc.H, max_version: 2)
+    })
+    assert(e2 is ValueError)
+}
+
+branch test_boost_ecc() {
+    plant code = qrcode.encode("HELLO WORLD", ecc: Ecc.L, boost_ecc: good)
+    assert(code.ecc == Ecc.Q, "boosted to {code}")
+    assert(code.version == 1)
+    assert(_digest(code) == "37f15f65c379cd70a87010f7f75eaebaddaf3c0809c0f5ba46e8ef5fa3d5c047")
+}
+
+branch test_capacities() {
+    # The byte-mode capacities of the standard's table.
+    assert(qrcode.capacity(1, Ecc.L) == 17)
+    assert(qrcode.capacity(1, Ecc.M) == 14)
+    assert(qrcode.capacity(1, Ecc.Q) == 11)
+    assert(qrcode.capacity(1, Ecc.H) == 7)
+    assert(qrcode.capacity(10, Ecc.M) == 213)
+    assert(qrcode.capacity(40, Ecc.L) == 2953)
+    assert(qrcode.capacity(40, Ecc.H) == 1273)
+    assert(qrcode.data_codewords(1, Ecc.L) == 19)
+    assert(qrcode.data_codewords(40, Ecc.H) == 1276)
+}
+
+branch test_smallest_version_is_chosen() {
+    assert(qrcode.encode("x".repeat(17), ecc: Ecc.L).version == 1)
+    assert(qrcode.encode("x".repeat(18), ecc: Ecc.L).version == 2)
+    assert(qrcode.encode("x".repeat(7), ecc: Ecc.H).version == 1)
+    assert(qrcode.encode("x".repeat(8), ecc: Ecc.H).version == 2)
+}
+
+branch test_alignment_positions() {
+    assert(len(qrcode.alignment_positions(1)) == 0)
+    assert(qrcode.alignment_positions(2) == [6, 18])
+    assert(qrcode.alignment_positions(7) == [6, 22, 38])
+    assert(qrcode.alignment_positions(32) == [6, 34, 60, 86, 112, 138])
+    assert(qrcode.alignment_positions(40) == [6, 30, 58, 86, 114, 142, 170])
+}
+
+branch test_bad_arguments() {
+    for f in [
+        () => {
+            qrcode.encode("a", mask: 8)
+        },
+        () => {
+            qrcode.encode("a", min_version: 0)
+        },
+        () => {
+            qrcode.encode("a", max_version: 41)
+        },
+        () => {
+            qrcode.encode("a", min_version: 5, max_version: 4)
+        },
+        () => {
+            qrcode.encode_bytes([256])
+        },
+    ] {
+        plant e = test.throws(f)
+        assert(e is ValueError, "got {type_of(e)}: {e.message}")
+    }
+}
+
+branch test_encode_bytes_matches_text() {
+    plant a = qrcode.encode("héllo")
+    plant b = qrcode.encode_bytes([0x68, 0xC3, 0xA9, 0x6C, 0x6C, 0x6F])
+    assert(a.rows() == b.rows())
+    assert(qrcode.utf8_bytes("é✓") == [0xC3, 0xA9, 0xE2, 0x9C, 0x93])
+}
+
+branch test_text_rendering() {
+    plant code = qrcode.encode("HELLO WORLD", ecc: Ecc.Q)
+    plant lines = code.to_text(border: 1).lines()
+    assert(len(lines) == 23, "{len(lines)} lines")
+    assert(lines[0] == "  ".repeat(23))
+    assert(lines[1] == "  " + "██".repeat(7) + "  " + "██" + "    " + "██" + "    " + "██".repeat(7) + "  ")
+    plant inverted = code.to_text(border: 0, invert: good).lines()
+    assert(inverted[0].starts_with("              ██"), inverted[0])
+    assert(len(code.to_text().lines()) == 29)
+}
+
+branch test_half_blocks() {
+    plant code = qrcode.encode("HELLO WORLD", ecc: Ecc.Q)
+    plant lines = code.to_half_blocks(border: 0).lines()
+    assert(len(lines) == 11, "{len(lines)} lines")
+    # Rows 0 and 1 of the finder: full blocks, then a top half.
+    assert(lines[0].starts_with("█▀▀▀▀▀█"), lines[0])
+    # The last line holds row 20 over the quiet zone.
+    assert(lines[10].starts_with("▀▀▀▀▀▀▀"), lines[10])
+    assert(len(code.to_half_blocks().lines()) == 15)
+    plant inverted = code.to_half_blocks(border: 0, invert: good).lines()
+    assert(inverted[0].starts_with(" ▄▄▄▄▄ "), inverted[0])
+}
+
+branch test_svg() {
+    plant code = qrcode.encode("HELLO WORLD", ecc: Ecc.Q)
+    plant svg = code.to_svg(scale: 4, border: 2)
+    assert(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""), svg)
+    assert(svg.contains("viewBox=\"0 0 25 25\" width=\"100\" height=\"100\""), svg)
+    assert(svg.contains("<rect width=\"25\" height=\"25\" fill=\"#ffffff\"/>"))
+    assert(svg.contains("d=\"M2 2h7v1h-7zM10 2h1v1h-1zM13 2h1v1h-1z"), svg)
+    assert(svg.ends_with("\"/></svg>\n"))
+    plant clear = code.to_svg(light: "", dark: "navy")
+    assert(not clear.contains("<rect"))
+    assert(clear.contains("fill=\"navy\""))
+    plant e = test.throws(() => {
+        code.to_svg(dark: "\"/><script>")
+    })
+    assert(e is ValueError)
+    plant e2 = test.throws(() => {
+        code.to_svg(scale: 0)
+    })
+    assert(e2 is ValueError)
+}
+
+branch test_modules_and_is_dark() {
+    plant code = qrcode.encode("a")
+    assert(code.is_dark(0, 0))
+    assert(not code.is_dark(7, 0))
+    assert(not code.is_dark(-1, 0))
+    assert(not code.is_dark(0, code.size))
+    # The dark module above the bottom-left format information.
+    assert(code.is_dark(8, code.size - 8))
+    assert(code.modules[0][0])
+    assert("{code}" == "QrCode(version 1, 21x21, ecc M, mask {code.mask})", "{code}")
+}
+
+branch test_chosen_mask_has_lowest_penalty() {
+    plant auto = qrcode.encode("penalty", ecc: Ecc.M)
+    plant best = qrcode.penalty(auto)
+    for m in 0..8 {
+        plant p = qrcode.penalty(qrcode.encode("penalty", ecc: Ecc.M, mask: m))
+        assert(p >= best, "mask {m}: {p} below the chosen {best}")
+    }
+}

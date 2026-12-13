@@ -1,0 +1,136 @@
+seed test
+seed math
+seed ./ascii_chart
+
+root NAN = 0.0 / 0.0
+
+branch test_sparkline_known() {
+    assert(ascii_chart.sparkline([1.0, 5.0, 22.0, 13.0, 5.0]) == "▁▂█▅▂")
+    assert(ascii_chart.sparkline([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) == "▁▂▃▄▅▆▇█")
+    assert(ascii_chart.sparkline([-3.0, 0.0, 3.0]) == "▁▅█", ascii_chart.sparkline([-3.0, 0.0, 3.0]))
+}
+
+branch test_sparkline_flat_and_single() {
+    assert(ascii_chart.sparkline([2.0, 2.0, 2.0]) == "▄▄▄")
+    assert(ascii_chart.sparkline([42.0]) == "▄")
+}
+
+branch test_sparkline_gap() {
+    assert(ascii_chart.sparkline([0.0, NAN, 7.0]) == "▁ █")
+}
+
+branch test_sparkline_fixed_scale() {
+    assert(ascii_chart.sparkline([0.0, 50.0, 100.0], low: 0.0, high: 100.0) == "▁▅█")
+    assert(ascii_chart.sparkline([10.0, 20.0], low: 0.0, high: 100.0) == "▂▂")
+    # Outside the scale is clamped.
+    assert(ascii_chart.sparkline([-50.0, 150.0], low: 0.0, high: 100.0) == "▁█")
+}
+
+branch test_sparkline_errors() {
+    plant empty: list[float] = []
+    for f in [
+        () => {
+            ascii_chart.sparkline(empty)
+        },
+        () => {
+            ascii_chart.sparkline([NAN, NAN])
+        },
+        () => {
+            ascii_chart.sparkline([1.0, math.INF])
+        },
+        () => {
+            ascii_chart.sparkline([1.0], low: 5.0, high: 1.0)
+        },
+    ] {
+        plant e = test.throws(f)
+        assert(e is ValueError, "got {type_of(e)}: {e.message}")
+    }
+}
+
+branch test_from_ints() {
+    plant xs = [1, 2, 3]
+    assert(ascii_chart.from_ints(xs) == [1.0, 2.0, 3.0])
+    assert(ascii_chart.sparkline(ascii_chart.from_ints([0, 7])) == "▁█")
+}
+
+branch test_line_known() {
+    plant want = "5 ┤  ╭╮\n4 ┤  │╰─\n3 ┤╭╮│\n2 ┤│╰╯\n1 ┤╯\n"
+    plant got = ascii_chart.line([1.0, 3.0, 2.0, 5.0, 4.0], height: 4, decimals: 0)
+    assert(got == want, "got\n{got}")
+}
+
+branch test_line_negative_axis() {
+    plant got = ascii_chart.line([-1.0, 1.0], height: 2, decimals: 1).lines()
+    assert(got == [" 1.0 ┤╭─", " 0.0 ┤│", "-1.0 ┤╯"], "{got}")
+}
+
+branch test_line_flat() {
+    assert(ascii_chart.line([2.0, 2.0, 2.0]) == "2.00 ┤───\n")
+}
+
+branch test_line_single_value() {
+    assert(ascii_chart.line([7.0], decimals: 0) == "7 ┤─\n")
+}
+
+branch test_line_gap() {
+    plant got = ascii_chart.line([1.0, NAN, 3.0, 2.0], height: 2, decimals: 0)
+    assert(got == "3 ┤  ╮\n2 ┤  ╰─\n1 ┤─\n", "got\n{got}")
+}
+
+branch test_line_low_high_widen_axis() {
+    plant got = ascii_chart.line([5.0, 10.0], height: 2, decimals: 0, low: 0.0).lines()
+    assert(got[len(got) - 1] == " 0 ┤", "{got}")
+    assert(got[0] == "10 ┤╭─", "{got}")
+    # A bound inside the data's range changes nothing.
+    assert(ascii_chart.line([5.0, 10.0], low: 7.0) == ascii_chart.line([5.0, 10.0]))
+}
+
+branch test_line_height() {
+    plant got = ascii_chart.line([0.0, 1.0, 0.5], height: 6)
+    assert(len(got.lines()) == 7, got)
+}
+
+branch test_lines_two_series() {
+    plant got = ascii_chart.lines([[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]], height: 3, decimals: 1)
+    assert(got == "4.0 ┤╮ ╭─\n3.0 ┤╰╮╯\n2.0 ┤╭╰╮\n1.0 ┤╯ ╰─\n", "got\n{got}")
+}
+
+branch test_lines_different_lengths() {
+    plant got = ascii_chart.lines([[0.0, 0.0, 0.0, 0.0], [1.0]], height: 1, decimals: 0)
+    assert(got == "1 ┤─\n0 ┤────\n", "got\n{got}")
+}
+
+branch test_rounding_of_labels() {
+    plant got = ascii_chart.line([0.0, 1.0], height: 3, decimals: 2).lines()
+    assert(got == ["1.00 ┤╭─", "0.67 ┤│", "0.33 ┤│", "0.00 ┤╯"], "{got}")
+    plant tiny = ascii_chart.line([-0.001, 0.001], height: 2, decimals: 1).lines()
+    assert(tiny[1] == "0.0 ┤│", "{tiny}")
+}
+
+branch test_line_errors() {
+    plant empty: list[float] = []
+    plant none_at_all: list[list[float]] = []
+    for f in [
+        () => {
+            ascii_chart.line(empty)
+        },
+        () => {
+            ascii_chart.lines(none_at_all)
+        },
+        () => {
+            ascii_chart.line([NAN])
+        },
+        () => {
+            ascii_chart.line([1.0, -math.INF])
+        },
+        () => {
+            ascii_chart.line([1.0, 2.0], height: 0)
+        },
+        () => {
+            ascii_chart.line([1.0, 2.0], decimals: -1)
+        },
+    ] {
+        plant e = test.throws(f)
+        assert(e is ValueError, "got {type_of(e)}: {e.message}")
+    }
+}
