@@ -1,0 +1,12 @@
+## A demo of the ansi package: `plum run .` (try it with NO_COLOR=1, too).
+seed ./ansi
+
+drop(ansi.bold("ansi") + " " + ansi.dim("colours for the terminal"))
+drop(ansi.green("✔ passed") + "  " + ansi.red("✘ failed") + "  " + ansi.yellow("! skipped"))
+drop(ansi.style(" PLUM ", ["bold", "white", "bg_magenta"]) + " " + ansi.hex("#8e44ad", "#8e44ad"))
+plant swatches: list[str] = []
+for i in 0..16 {
+    swatches.push(ansi.bg256(16 + i * 12, "  "))
+}
+drop(swatches.join(""))
+drop(ansi.link("https://plum.elixpo.com", "plum.elixpo.com") + " is {ansi.width("plum.elixpo.com")} columns wide")

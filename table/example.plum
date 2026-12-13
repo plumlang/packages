@@ -1,0 +1,18 @@
+## A demo of the table package: `plum run .`
+seed ./table
+
+plant t = table.new(["Fruit", "Season", "Price", "Notes"])
+t.add_row(["Plum", "late summer", "2.40", "sweet, dark purple skin"])
+t.add_row(["Damson", "autumn", "3.10", "sharp; best in jam"])
+t.add_row(["Greengage", "summer", "12.00", ""])
+t.align(2, table.Align.Auto)
+drop(t)
+drop("")
+t.border(table.Border.Ascii).width(44)
+drop(t)
+drop("")
+drop(table.render(["key", "value"], [["a", "1"], ["b", "2"]], table.Border.Markdown))
+drop("")
+plant blank = table.from_records([{"name": "ada", "lang": "plum"}, {"name": "alan"}])
+blank.border(table.Border.Blank)
+drop(blank)

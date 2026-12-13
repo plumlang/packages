@@ -1,0 +1,355 @@
+seed test
+seed ./flags
+
+root NO_ENV: map[str, str] = {:}
+
+branch app() -> flags.Command {
+    plant cli = flags.new("tool", "A tool", version: "2.1.0")
+    cli.flag("verbose", "Say more", short: "v")
+    cli.flag("dry-run", "Change nothing")
+    cli.count("quiet", "Say less", short: "q")
+    cli.option("name", "A name", short: "n", default: "world")
+    cli.option("level", "How much", choices: ["low", "mid", "high"], default: "mid")
+    cli.int_option("times", "How often", short: "t", default: 1)
+    cli.float_option("ratio", "A ratio", short: "r")
+    cli.many("tag", "A tag", short: "T")
+    cli.positional("input", "The input file")
+    cli.positional("output", "The output file", required: bad)
+    cli.rest("extra", "More files")
+    return cli
+}
+
+branch parse(args: list[str]) -> flags.Args => app().parse(args, NO_ENV)
+
+# The FlagError a parse throws.
+branch failure(cli: flags.Command, args: list[str]) -> flags.FlagError {
+    try {
+        cli.parse(args, NO_ENV)
+    } catch e: flags.FlagError {
+        return e
+    }
+    throw AssertError("expected a FlagError for {args}")
+}
+
+branch test_defaults() {
+    plant a = parse(["in.txt"])
+    assert(a.str("input") == "in.txt", "input")
+    assert(a.str("name") == "world" and a.int("times") == 1, "defaults")
+    assert(a.str("level") == "mid", "choice default")
+    assert(not a.bool("verbose") and a.count("quiet") == 0, "flags off")
+    assert(a.get("ratio") == none and a.get("output") == none, "no default is none")
+    assert(len(a.list("tag")) == 0 and len(a.list("extra")) == 0, "empty lists")
+    assert(not a.has("name") and a.has("input"), "has: given, not defaulted")
+}
+
+branch test_long_forms() {
+    plant a = parse(["--verbose", "--name", "Ada", "--times=3", "--ratio", "0.5", "x", "--level=high"])
+    assert(a.bool("verbose"), "flag")
+    assert(a.str("name") == "Ada", "space value")
+    assert(a.int("times") == 3, "= value")
+    assert(a.float("ratio") == 0.5, "float")
+    assert(a.str("level") == "high", "choice")
+    assert(a.str("input") == "x", "positional between options")
+}
+
+branch test_short_forms_and_bundles() {
+    plant a = parse(["-vqq", "-n", "Bo", "-t5", "-r=2", "f"])
+    assert(a.bool("verbose") and a.count("quiet") == 2, "bundle")
+    assert(a.str("name") == "Bo" and a.int("times") == 5, "short values")
+    assert(a.float("ratio") == 2.0, "-r=2")
+    plant b = parse(["-vn", "Cy", "f"])
+    assert(b.bool("verbose") and b.str("name") == "Cy", "value at the end of a bundle")
+    plant c = parse(["-vnDee", "f"])
+    assert(c.str("name") == "Dee", "value inside a bundle")
+}
+
+branch test_negated_flag_and_last_wins() {
+    plant a = parse(["--verbose", "--no-verbose", "-n", "a", "-n", "b", "f"])
+    assert(not a.bool("verbose"), "--no- turns it off")
+    assert(a.str("name") == "b", "the last value wins")
+    assert(a.list("name") == ["a", "b"], "every value is kept")
+    plant e = failure(app(), ["--no-name", "f"])
+    assert(e.message.contains("--no-name"), e.message)
+}
+
+branch test_many_and_rest() {
+    plant a = parse(["-T", "a", "--tag", "b", "--tag=c", "in", "out", "x", "y"])
+    assert(a.list("tag") == ["a", "b", "c"], "{a.list("tag")}")
+    assert(a.str("output") == "out", "optional positional")
+    assert(a.list("extra") == ["x", "y"], "rest")
+}
+
+branch test_double_dash_and_dashes() {
+    plant a = parse(["--", "-v", "--name", "-"])
+    assert(a.str("input") == "-v" and a.str("output") == "--name", "after -- everything is positional")
+    assert(a.list("extra") == ["-"], "{a.list("extra")}")
+    assert(not a.bool("verbose"), "not a flag")
+    plant b = parse(["-"])
+    assert(b.str("input") == "-", "a lone - is positional (stdin)")
+}
+
+branch test_negative_numbers() {
+    plant a = parse(["-t", "-3", "--ratio", "-1.5", "-7"])
+    assert(a.int("times") == -3 and a.float("ratio") == -1.5, "negative values")
+    assert(a.str("input") == "-7", "negative positional")
+}
+
+branch test_unknown_option_suggests() {
+    plant e = failure(app(), ["--nmae", "x"])
+    assert(e.message == "unknown option '--nmae'", e.message)
+    assert(e.hint == "did you mean '--name'?", e.hint)
+    assert(e.exit_code == 2, "exit 2")
+    assert(e.usage.starts_with("Usage: tool [options] <input> [output] [extra...]"), e.usage)
+    plant far = failure(app(), ["--zzzzzzzz"])
+    assert(far.hint == "", "no suggestion for nonsense: {far.hint}")
+    plant prefix = failure(app(), ["--verb"])
+    assert(prefix.hint == "did you mean '--verbose'?", prefix.hint)
+}
+
+branch test_unknown_short() {
+    plant e = failure(app(), ["-x"])
+    assert(e.message == "unknown option '-x'", e.message)
+    plant single = failure(app(), ["-verbose"])
+    assert(single.message.contains("'-e' in '-verbose'"), single.message)
+    assert(single.hint == "did you mean '--verbose'?", single.hint)
+}
+
+branch test_value_errors() {
+    plant cases = [
+        ["--times", "two", "x"],
+        ["-t", "1.5", "x"],
+        ["--ratio", "abc", "x"],
+        ["--ratio=", "x"],
+        ["--level", "hgih", "x"],
+        ["--name"],
+        ["x", "-n"],
+        ["--verbose=yes", "x"],
+    ]
+    plant want = [
+        "--times expects a whole number, not 'two'",
+        "-t expects a whole number, not '1.5'",
+        "--ratio expects a number, not 'abc'",
+        "--ratio expects a number, not ''",
+        "--level must be one of low, mid, high; not 'hgih'",
+        "--name needs a value",
+        "-n needs a value",
+        "--verbose doesn't take a value",
+    ]
+    for i in 0..len(cases) {
+        plant e = failure(app(), cases[i])
+        assert(e.message == want[i], "{cases[i]}: {e.message}")
+    }
+    assert(failure(app(), ["--level", "hgih", "x"]).hint == "did you mean 'high'?", "choice hint")
+}
+
+branch test_missing_and_unexpected() {
+    plant e = failure(app(), [])
+    assert(e.message == "missing argument <input>", e.message)
+    assert(e.hint == "<input>: The input file", e.hint)
+    plant cli = flags.new("t")
+    cli.option("token", required: good, env: "TOKEN")
+    plant m = failure(cli, [])
+    assert(m.message == "missing option --token", m.message)
+    assert(m.hint == "write --token <TOKEN>, or set TOKEN", m.hint)
+    plant none_taken = failure(flags.new("bare"), ["x"])
+    assert(none_taken.message == "unexpected argument 'x'", none_taken.message)
+    assert(none_taken.hint == "'bare' takes no arguments", none_taken.hint)
+}
+
+branch test_help_and_version() {
+    plant h = failure(app(), ["x", "--help"])
+    assert(h.exit_code == 0, "help exits 0")
+    assert(h.message.starts_with("A tool\n\nUsage: tool [options] <input> [output] [extra...]"), h.message)
+    assert(h.message.contains("  -n, --name <NAME>     A name [default: world]"), h.message)
+    assert(h.message.contains("      --dry-run         Change nothing"), h.message)
+    assert(h.message.contains("--level <LEVEL>   How much [one of: low, mid, high; default: mid]"), h.message)
+    assert(h.message.contains("-T, --tag <TAG>...    A tag"), h.message)
+    assert(h.message.contains("Arguments:\n  <input>      The input file"), h.message)
+    assert(h.message.contains("-V, --version"), "version listed")
+    assert(failure(app(), ["-h"]).exit_code == 0, "-h")
+    plant v = failure(app(), ["--version"])
+    assert(v.exit_code == 0 and v.message == "tool 2.1.0", v.message)
+    assert(failure(app(), ["-V"]).message == "tool 2.1.0", "-V")
+    plant nov = failure(flags.new("plain"), ["--version"])
+    assert(nov.exit_code == 2, "no --version without a version")
+}
+
+branch test_help_names_can_be_taken() {
+    plant cli = flags.new("t")
+    cli.flag("human", short: "h")
+    plant a = cli.parse(["-h"], NO_ENV)
+    assert(a.bool("human"), "-h is the user's flag")
+    plant h = failure(cli, ["--help"])
+    assert(h.message.contains("      --help"), h.message)
+}
+
+branch test_hidden() {
+    plant cli = flags.new("t")
+    cli.flag("secret", "Internal", hidden: good)
+    plant h = failure(cli, ["--help"])
+    assert(not h.message.contains("secret"), h.message)
+    assert(cli.parse(["--secret"], NO_ENV).bool("secret"), "still works")
+}
+
+branch git() -> flags.Command {
+    plant cli = flags.new("git", "A version control system", version: "9.0.0")
+    cli.flag("verbose", short: "v")
+    plant clone = cli.command("clone", "Copy a repository")
+    clone.int_option("depth", default: 0)
+    clone.positional("url")
+    plant remote = cli.command("remote", "Manage remotes")
+    plant add = remote.command("add", "Add a remote")
+    add.positional("name")
+    add.positional("url")
+    remote.command("list", "List the remotes")
+    return cli
+}
+
+branch test_subcommands() {
+    plant a = git().parse(["-v", "clone", "--depth", "1", "https://x"], NO_ENV)
+    assert(a.command == "clone", "{a.command}")
+    assert(a.bool("verbose"), "global flag before")
+    if plant sub = a.sub {
+        assert(sub.int("depth") == 1 and sub.str("url") == "https://x", "{sub}")
+    } else {
+        assert(bad, "no sub")
+    }
+    plant b = git().parse(["remote", "add", "-v", "origin", "u"], NO_ENV)
+    assert(b.bool("verbose"), "a parent's option after the subcommand")
+    plant add = b.sub?.sub
+    assert(b.sub?.command == "add", "nested command")
+    assert(add?.str("name") == "origin", "nested positional")
+}
+
+branch test_subcommand_errors() {
+    plant e = failure(git(), ["clnoe"])
+    assert(e.message == "unknown command 'clnoe'" and e.hint == "did you mean 'clone'?", "{e.message} {e.hint}")
+    plant m = failure(git(), [])
+    assert(m.message == "missing command" and m.hint == "the commands are clone, remote", m.hint)
+    plant nested = failure(git(), ["remote", "add", "o"])
+    assert(nested.message == "missing argument <url>", nested.message)
+    assert(nested.usage == "Usage: git remote add [options] <name> <url>", nested.usage)
+    plant opt = failure(git(), ["clone", "--dpeth", "2", "u"])
+    assert(opt.hint == "did you mean '--depth'?", opt.hint)
+    plant optional = flags.new("x")
+    optional.command_required = bad
+    optional.command("go")
+    assert(optional.parse([], NO_ENV).command == none, "command not required")
+}
+
+branch test_subcommand_help() {
+    plant h = failure(git(), ["help", "clone"])
+    assert(h.exit_code == 0 and h.message.starts_with("Copy a repository\n\nUsage: git clone [options] <url>"), h.message)
+    plant top = failure(git(), ["help"])
+    assert(top.message.contains("Commands:\n  clone    Copy a repository"), top.message)
+    plant deep = failure(git(), ["remote", "add", "--help"])
+    assert(deep.message.contains("Usage: git remote add [options] <name> <url>"), deep.message)
+    assert(failure(git(), ["remote", "--version"]).message == "git 9.0.0", "version from a subcommand")
+}
+
+branch test_env_fallback() {
+    plant cli = flags.new("t")
+    cli.option("token", env: "T_TOKEN", default: "none")
+    cli.int_option("port", env: "T_PORT")
+    cli.flag("debug", env: "T_DEBUG")
+    plant a = cli.parse([], {"T_TOKEN": "s3cret", "T_PORT": "99", "T_DEBUG": "yes"})
+    assert(a.str("token") == "s3cret" and a.int("port") == 99 and a.bool("debug"), "{a}")
+    plant b = cli.parse(["--token", "cli"], {"T_TOKEN": "env", "T_DEBUG": "0"})
+    assert(b.str("token") == "cli", "the command line wins")
+    assert(not b.bool("debug"), "0 is off")
+    plant bad_env = test.throws(() => {
+        cli.parse([], {"T_PORT": "eighty"})
+    })
+    assert(bad_env.message == "T_PORT (for --port) expects a whole number, not 'eighty'", bad_env.message)
+}
+
+branch test_declaration_mistakes() {
+    plant mistakes = [
+        () => {
+            flags.new("t").flag("a").flag("a")
+        },
+        () => {
+            flags.new("t").flag("a", short: "x").flag("b", short: "x")
+        },
+        () => {
+            flags.new("t").flag("bad name")
+        },
+        () => {
+            flags.new("t").flag("-a")
+        },
+        () => {
+            flags.new("t").flag("a", short: "ab")
+        },
+        () => {
+            flags.new("t").option("a", choices: ["x"], default: "y")
+        },
+        () => {
+            flags.new("t").rest("r").positional("p")
+        },
+        () => {
+            flags.new("t").positional("a", required: bad).positional("b")
+        },
+        () => {
+            plant c = flags.new("t")
+            c.command("go")
+            c.positional("p")
+        },
+        () => {
+            flags.new("t").positional("p").command("go")
+        },
+        () => {
+            plant c = flags.new("t")
+            c.command("go")
+            c.command("go")
+        },
+    ]
+    for i in 0..len(mistakes) {
+        plant e = test.throws(mistakes[i])
+        assert(e is ValueError, "mistake {i}: {type_of(e)} {e.message}")
+    }
+}
+
+branch test_reading_undeclared_names() {
+    plant a = parse(["x"])
+    plant e = test.throws(() => {
+        a.str("nope")
+    })
+    assert(e is ValueError and e.message.contains("nope"), e.message)
+    plant none_value = test.throws(() => {
+        a.str("ratio")
+    })
+    assert(none_value.message.contains("has no value"), none_value.message)
+}
+
+branch test_record_and_to_map() {
+    plant a = parse(["x"])
+    a.record("tag", "late")
+    assert(a.list("tag") == ["late"], "record")
+    assert(a.to_map()["input"] == ["x"] and a.to_map()["name"] == ["world"], "{a.to_map()}")
+}
+
+branch test_error_report() {
+    plant e = failure(app(), ["--nmae"])
+    plant text = flags.error_report(e)
+    plant want = "error: unknown option '--nmae'\n  hint: did you mean '--name'?\n\n{e.usage}\n\nFor more information, try '--help'."
+    assert(text == want, text)
+}
+
+branch test_distance_and_suggest() {
+    assert(flags.distance("", "") == 0 and flags.distance("abc", "") == 3, "empty")
+    assert(flags.distance("kitten", "sitting") == 3, "classic")
+    assert(flags.distance("grete", "greet") == 1, "a swap is one edit")
+    assert(flags.suggest("stauts", ["status", "stash", "show"]) == "status", "swap")
+    assert(flags.suggest("x", ["status"]) == none, "too far")
+    assert(flags.suggest("anything", []) == none, "no candidates")
+    assert(flags.suggest("--verb", ["--help", "--verbose", "--version"]) == "--verbose", "a prefix wins")
+    assert(flags.suggest("", ["a"]) == "a", "one edit from nothing")
+}
+
+branch test_usage_and_help_methods() {
+    assert(git().usage() == "Usage: git [options] <command>", git().usage())
+    assert(git().help().contains("Run 'git <command> --help' for more on a command."), "footer of commands")
+    plant c = flags.new("t")
+    c.footer = "See https://plum.elixpo.com"
+    assert(c.help().ends_with("\n\nSee https://plum.elixpo.com"), c.help())
+}
