@@ -1,0 +1,10 @@
+[package]
+name = "roman"
+version = "1.0.0"
+entry = "roman.plum"
+description = "Roman numerals: encode and decode 1 to 3999, with validation that says what is wrong"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["roman", "numerals", "numbers", "text"]
+plum = ">=2.3"

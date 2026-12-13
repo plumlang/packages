@@ -1,0 +1,167 @@
+seed test
+seed math
+seed ./humanize
+
+branch test_bytes_si() {
+    assert(humanize.bytes(0) == "0 B")
+    assert(humanize.bytes(1) == "1 B")
+    assert(humanize.bytes(999) == "999 B")
+    assert(humanize.bytes(1000) == "1.0 kB")
+    assert(humanize.bytes(1_234_567) == "1.2 MB")
+    assert(humanize.bytes(5_000_000_000) == "5.0 GB")
+    assert(humanize.bytes(1_500_000_000_000) == "1.5 TB")
+    assert(humanize.bytes(math.MAX_INT) == "9.2 EB")
+}
+
+branch test_bytes_rounds_up_into_the_next_unit() {
+    assert(humanize.bytes(999_999) == "1.0 MB", humanize.bytes(999_999))
+    assert(humanize.bytes(999_499) == "999.5 kB", humanize.bytes(999_499))
+}
+
+branch test_bytes_iec() {
+    assert(humanize.bytes(1023, binary: good) == "1023 B")
+    assert(humanize.bytes(1024, binary: good) == "1.0 KiB")
+    assert(humanize.bytes(1_048_576, binary: good) == "1.0 MiB")
+    assert(humanize.bytes(1_610_612_736, binary: good) == "1.5 GiB")
+}
+
+branch test_bytes_decimals_and_negative() {
+    assert(humanize.bytes(1_234_567, decimals: 2) == "1.23 MB")
+    assert(humanize.bytes(1_234_567, decimals: 0) == "1 MB")
+    assert(humanize.bytes(-1500) == "-1.5 kB")
+}
+
+branch test_parse_bytes() {
+    assert(humanize.parse_bytes("512") == 512)
+    assert(humanize.parse_bytes("1.5 MB") == 1_500_000)
+    assert(humanize.parse_bytes("1.5mb") == 1_500_000)
+    assert(humanize.parse_bytes("10KiB") == 10240)
+    assert(humanize.parse_bytes("2g") == 2_000_000_000)
+    assert(humanize.parse_bytes(" 1 GiB ") == 1_073_741_824)
+    assert(humanize.parse_bytes("3 bytes") == 3)
+    assert(humanize.parse_bytes("0.5 kB") == 500)
+}
+
+branch test_parse_bytes_round_trip() {
+    for n in [0, 1, 999, 1500, 2_000_000, 7_000_000_000] {
+        assert(humanize.parse_bytes(humanize.bytes(n)) == n, "{n}: {humanize.bytes(n)}")
+    }
+}
+
+branch test_parse_bytes_errors() {
+    for bad_text in ["", "MB", "abc", "1.2.3 MB", "5 parsecs", "-5 MB", "20 EB"] {
+        plant e = test.throws(() => {
+            humanize.parse_bytes(bad_text)
+        })
+        assert(e is ValueError, "{bad_text}: {type_of(e)}")
+    }
+}
+
+branch test_number() {
+    assert(humanize.number(0) == "0")
+    assert(humanize.number(999) == "999")
+    assert(humanize.number(1000) == "1,000")
+    assert(humanize.number(1234567) == "1,234,567")
+    assert(humanize.number(-1234567) == "-1,234,567")
+    assert(humanize.number(100000, separator: " ") == "100 000")
+    assert(humanize.number(math.MIN_INT) == "-9,223,372,036,854,775,808")
+}
+
+branch test_decimal() {
+    assert(humanize.decimal(1234.5678) == "1,234.57")
+    assert(humanize.decimal(1234.5678, 0) == "1,235")
+    assert(humanize.decimal(-1234567.891, 1) == "-1,234,567.9")
+    assert(humanize.decimal(1234567.891, 1, separator: ".", point: ",") == "1.234.567,9")
+    assert(humanize.decimal(-0.004) == "0.00")
+}
+
+branch test_fixed() {
+    assert(humanize.fixed(2.0, 2) == "2.00")
+    assert(humanize.fixed(-0.125, 2) == "-0.13")
+    assert(humanize.fixed(3.14159, 0) == "3")
+    assert(humanize.fixed(0.05, 1) == "0.1")
+    assert(humanize.fixed(math.INF) == "inf")
+    plant e = test.throws(() => {
+        humanize.fixed(1.0, 16)
+    })
+    assert(e is ValueError)
+}
+
+branch test_compact_and_words() {
+    assert(humanize.compact(999) == "999")
+    assert(humanize.compact(1234) == "1.2K")
+    assert(humanize.compact(999_999) == "1.0M")
+    assert(humanize.compact(-5_600_000) == "-5.6M")
+    assert(humanize.compact(7_100_000_000) == "7.1B")
+    assert(humanize.compact(1234, decimals: 0) == "1K")
+    assert(humanize.words(5000) == "5,000")
+    assert(humanize.words(1_200_000) == "1.2 million")
+    assert(humanize.words(3_000_000_000) == "3.0 billion")
+    assert(humanize.words(-2_500_000_000_000) == "-2.5 trillion")
+}
+
+branch test_percent_ordinal_join() {
+    assert(humanize.percent(0.4567) == "46%")
+    assert(humanize.percent(0.4567, decimals: 1) == "45.7%")
+    assert(humanize.percent(1.0) == "100%")
+    assert(humanize.ordinal(1) == "1st" and humanize.ordinal(2) == "2nd" and humanize.ordinal(3) == "3rd")
+    assert(humanize.ordinal(11) == "11th" and humanize.ordinal(112) == "112th" and humanize.ordinal(23) == "23rd")
+    assert(humanize.join([]) == "")
+    assert(humanize.join(["a"]) == "a")
+    assert(humanize.join(["a", "b"]) == "a and b")
+    assert(humanize.join(["a", "b", "c"]) == "a, b and c")
+    assert(humanize.join(["a", "b", "c"], oxford: good) == "a, b, and c")
+    assert(humanize.join(["tea", "coffee"], word: "or") == "tea or coffee")
+}
+
+branch test_duration() {
+    assert(humanize.duration(0.0) == "0 seconds")
+    assert(humanize.duration(0.25) == "250 milliseconds")
+    assert(humanize.duration(0.001) == "1 millisecond")
+    assert(humanize.duration(1.0) == "1 second")
+    assert(humanize.duration(59.9) == "59 seconds")
+    assert(humanize.duration(60.0) == "1 minute")
+    assert(humanize.duration(3725.0) == "1 hour and 2 minutes")
+    assert(humanize.duration(3725.0, parts: 1) == "1 hour")
+    assert(humanize.duration(3725.0, parts: 3) == "1 hour, 2 minutes and 5 seconds")
+    assert(humanize.duration(3605.0) == "1 hour")
+    assert(humanize.duration(90061.0, parts: 4) == "1 day, 1 hour, 1 minute and 1 second")
+    assert(humanize.duration(86400.0 * 400.0) == "1 year and 35 days")
+    assert(humanize.duration(-120.0) == "2 minutes")
+    plant e = test.throws(() => {
+        humanize.duration(1.0, parts: 0)
+    })
+    assert(e is ValueError)
+}
+
+branch test_short_duration() {
+    assert(humanize.short_duration(3725.0) == "1h 2m 5s")
+    assert(humanize.short_duration(90061.0) == "1d 1h 1m 1s")
+    assert(humanize.short_duration(3600.0) == "1h")
+    assert(humanize.short_duration(3601.0) == "1h 1s")
+    assert(humanize.short_duration(0.25) == "250ms")
+    assert(humanize.short_duration(-65.0) == "-1m 5s")
+}
+
+branch test_relative_past() {
+    plant now = 1_000_000_000.0
+    assert(humanize.relative(now, now: now) == "just now")
+    assert(humanize.relative(now - 9.0, now: now) == "just now")
+    assert(humanize.relative(now - 45.0, now: now) == "45 seconds ago")
+    assert(humanize.relative(now - 60.0, now: now) == "1 minute ago")
+    assert(humanize.relative(now - 180.0, now: now) == "3 minutes ago")
+    assert(humanize.relative(now - 7200.0, now: now) == "2 hours ago")
+    assert(humanize.relative(now - 90000.0, now: now) == "yesterday")
+    assert(humanize.relative(now - 4.0 * 86400.0, now: now) == "4 days ago")
+    assert(humanize.relative(now - 15.0 * 86400.0, now: now) == "2 weeks ago")
+    assert(humanize.relative(now - 150.0 * 86400.0, now: now) == "5 months ago")
+    assert(humanize.relative(now - 400.0 * 86400.0, now: now) == "1 year ago")
+    assert(humanize.relative(now - 3650.0 * 86400.0, now: now) == "10 years ago")
+}
+
+branch test_relative_future() {
+    plant now = 1_000_000_000.0
+    assert(humanize.relative(now + 180.0, now: now) == "in 3 minutes")
+    assert(humanize.relative(now + 86400.0, now: now) == "tomorrow")
+    assert(humanize.relative(now + 3.0 * 3600.0, now: now) == "in 3 hours")
+}

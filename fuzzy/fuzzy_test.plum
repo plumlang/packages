@@ -1,0 +1,149 @@
+seed test
+seed math
+seed ./fuzzy
+
+branch _near(got: float, want: float, places: int = 3) -> bool => math.round(got, places) == want
+
+branch test_levenshtein_known_values() {
+    assert(fuzzy.levenshtein("kitten", "sitting") == 3)
+    assert(fuzzy.levenshtein("saturday", "sunday") == 3)
+    assert(fuzzy.levenshtein("flaw", "lawn") == 2)
+    assert(fuzzy.levenshtein("gumbo", "gambol") == 2)
+    assert(fuzzy.levenshtein("same", "same") == 0)
+}
+
+branch test_levenshtein_empty_and_symmetric() {
+    assert(fuzzy.levenshtein("", "") == 0)
+    assert(fuzzy.levenshtein("", "abc") == 3)
+    assert(fuzzy.levenshtein("abc", "") == 3)
+    assert(fuzzy.levenshtein("rosettacode", "raisethysword") == fuzzy.levenshtein("raisethysword", "rosettacode"))
+    assert(fuzzy.levenshtein("rosettacode", "raisethysword") == 8)
+}
+
+branch test_levenshtein_counts_characters_not_bytes() {
+    assert(fuzzy.levenshtein("café", "cafe") == 1)
+    assert(fuzzy.levenshtein("日本語", "日本") == 1)
+}
+
+branch test_damerau_transpositions() {
+    assert(fuzzy.damerau("ca", "ac") == 1)
+    assert(fuzzy.levenshtein("ca", "ac") == 2)
+    assert(fuzzy.damerau("abcdef", "abdcef") == 1)
+    assert(fuzzy.damerau("kitten", "sitting") == 3)
+    assert(fuzzy.damerau("", "ab") == 2)
+    assert(fuzzy.damerau("ab", "") == 2)
+}
+
+branch test_damerau_is_optimal_string_alignment() {
+    # the unrestricted Damerau-Levenshtein distance would be 2
+    assert(fuzzy.damerau("CA", "ABC") == 3)
+}
+
+branch test_similarity() {
+    assert(fuzzy.similarity("", "") == 1.0)
+    assert(fuzzy.similarity("abc", "abc") == 1.0)
+    assert(fuzzy.similarity("abc", "xyz") == 0.0)
+    assert(_near(fuzzy.similarity("kitten", "sitting"), 0.571))
+}
+
+branch test_jaro_reference_values() {
+    assert(_near(fuzzy.jaro("MARTHA", "MARHTA"), 0.944), "{fuzzy.jaro("MARTHA", "MARHTA")}")
+    assert(_near(fuzzy.jaro("DWAYNE", "DUANE"), 0.822), "{fuzzy.jaro("DWAYNE", "DUANE")}")
+    assert(_near(fuzzy.jaro("DIXON", "DICKSONX"), 0.767), "{fuzzy.jaro("DIXON", "DICKSONX")}")
+    assert(_near(fuzzy.jaro("CRATE", "TRACE"), 0.733), "{fuzzy.jaro("CRATE", "TRACE")}")
+}
+
+branch test_jaro_winkler_reference_values() {
+    assert(_near(fuzzy.jaro_winkler("MARTHA", "MARHTA"), 0.961))
+    assert(_near(fuzzy.jaro_winkler("DWAYNE", "DUANE"), 0.84))
+    assert(_near(fuzzy.jaro_winkler("DIXON", "DICKSONX"), 0.813))
+    assert(_near(fuzzy.jaro_winkler("CRATE", "TRACE"), 0.733))
+}
+
+branch test_jaro_edges() {
+    assert(fuzzy.jaro("", "") == 1.0)
+    assert(fuzzy.jaro("", "a") == 0.0)
+    assert(fuzzy.jaro("abc", "xyz") == 0.0)
+    assert(fuzzy.jaro("a", "a") == 1.0)
+    assert(fuzzy.jaro_winkler("prefix", "prefix") == 1.0)
+}
+
+branch test_jaro_winkler_scale() {
+    plant plain = fuzzy.jaro("MARTHA", "MARHTA")
+    assert(fuzzy.jaro_winkler("MARTHA", "MARHTA", scale: 0.0) == plain)
+    assert(fuzzy.jaro_winkler("MARTHA", "MARHTA", scale: 0.25) <= 1.0)
+    plant e = test.throws(() => {
+        fuzzy.jaro_winkler("a", "b", scale: 0.3)
+    })
+    assert(e is ValueError, e.message)
+}
+
+branch test_lcs_and_subsequence() {
+    assert(fuzzy.lcs_length("ABCBDAB", "BDCABA") == 4)
+    assert(fuzzy.lcs_length("", "abc") == 0)
+    assert(fuzzy.subsequence("fzy", "fuzzy"))
+    assert(fuzzy.subsequence("", "anything"))
+    assert(not fuzzy.subsequence("yzf", "fuzzy"))
+    assert(not fuzzy.subsequence("abc", "ab"))
+}
+
+branch test_search_ranks_best_first() {
+    plant fruits = ["grape", "apple", "pineapple", "maple syrup", "banana"]
+    plant found = fuzzy.search("aple", fruits)
+    assert(len(found) >= 2, "{found}")
+    assert(found[0].text == "apple", "{found}")
+    for i in 1..len(found) {
+        assert(found[i - 1].score >= found[i].score, "{found}")
+    }
+    assert(not found.any((m) => m.text == "banana"), "{found}")
+}
+
+branch test_search_prefix_beats_contains() {
+    plant found = fuzzy.search("app", ["pineapple", "application", "apple"])
+    assert(found[0].text == "apple", "{found}")
+    assert(found[1].text == "application", "{found}")
+    assert(found[2].text == "pineapple", "{found}")
+    assert(found[2].index == 0)
+}
+
+branch test_search_case_limit_threshold() {
+    plant names = ["Readme.md", "README.txt", "main.plum"]
+    plant found = fuzzy.search("readme", names, limit: 1)
+    assert(len(found) == 1 and found[0].text == "Readme.md", "{found}")
+    assert(len(fuzzy.search("readme", names, ignore_case: bad, threshold: 0.95)) == 0)
+    assert(len(fuzzy.search("zzz", names)) == 0)
+    assert(len(fuzzy.search("x", [])) == 0)
+    plant e = test.throws(() => {
+        fuzzy.search("x", names, limit: -1)
+    })
+    assert(e is ValueError)
+}
+
+branch test_exact_match_scores_one() {
+    assert(fuzzy.score("Plum", "plum") == 1.0)
+    assert(fuzzy.score("Plum", "plum", ignore_case: bad) < 1.0)
+    plant found = fuzzy.search("plum", ["plump", "plum"])
+    assert(found[0].text == "plum" and found[0].score == 1.0, "{found}")
+}
+
+branch test_best() {
+    assert(fuzzy.best("bananna", ["apple", "banana", "cherry"]) == "banana")
+    assert(fuzzy.best("x", []) == none)
+    assert(fuzzy.best("qqq", ["apple"], threshold: 0.9) == none)
+}
+
+branch test_suggest() {
+    plant commands = ["install", "uninstall", "init", "info", "list"]
+    assert(fuzzy.suggest("instal", commands) == ["install"], "{fuzzy.suggest("instal", commands)}")
+    plant wider = fuzzy.suggest("instal", commands, max_distance: 3)
+    assert(wider == ["install", "uninstall", "init"], "{wider}")
+    assert(fuzzy.suggest("int", commands, max_distance: 1) == ["init"])
+    assert(fuzzy.suggest("lisp", commands) == ["list"])
+    assert(len(fuzzy.suggest("list", commands, max_distance: 0)) == 0)
+    assert(len(fuzzy.suggest("zzzzzz", commands)) == 0)
+}
+
+branch test_match_to_str() {
+    plant m = fuzzy.search("apple", ["apple"])[0]
+    assert(str(m) == "apple (1.000)", str(m))
+}

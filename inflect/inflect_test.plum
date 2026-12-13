@@ -1,0 +1,220 @@
+seed test
+seed math
+seed ./inflect
+
+branch _pairs() -> map[str, str] => {
+    "cat": "cats",
+    "city": "cities",
+    "day": "days",
+    "box": "boxes",
+    "church": "churches",
+    "dish": "dishes",
+    "class": "classes",
+    "buzz": "buzzes",
+    "waltz": "waltzes",
+    "bus": "buses",
+    "child": "children",
+    "person": "people",
+    "woman": "women",
+    "fireman": "firemen",
+    "human": "humans",
+    "tooth": "teeth",
+    "mouse": "mice",
+    "knife": "knives",
+    "leaf": "leaves",
+    "roof": "roofs",
+    "hero": "heroes",
+    "photo": "photos",
+    "analysis": "analyses",
+    "thesis": "theses",
+    "crisis": "crises",
+    "cactus": "cacti",
+    "criterion": "criteria",
+    "datum": "data",
+    "matrix": "matrices",
+    "index": "indices",
+    "movie": "movies",
+    "shoe": "shoes",
+    "house": "houses",
+    "case": "cases",
+    "status": "statuses",
+    "quiz": "quizzes",
+    "ox": "oxen",
+}
+
+branch test_plural_and_singular_pairs() {
+    for one, many in _pairs() {
+        assert(inflect.plural(one) == many, "plural({one}) is {inflect.plural(one)}, want {many}")
+        assert(inflect.singular(many) == one, "singular({many}) is {inflect.singular(many)}, want {one}")
+    }
+}
+
+branch test_plural_of_plural_and_singular_of_singular() {
+    for one, many in _pairs() {
+        assert(inflect.plural(many) == many, "plural({many}) is {inflect.plural(many)}")
+        assert(inflect.singular(one) == one, "singular({one}) is {inflect.singular(one)}")
+    }
+}
+
+branch test_uncountable() {
+    for w in ["sheep", "fish", "information", "series", "species", "news"] {
+        assert(inflect.plural(w) == w, w)
+        assert(inflect.singular(w) == w, w)
+        assert(inflect.is_uncountable(w), w)
+    }
+    assert(not inflect.is_uncountable("cat"))
+    assert(inflect.is_uncountable(" Sheep "))
+}
+
+branch test_case_is_kept() {
+    assert(inflect.plural("Person") == "People")
+    assert(inflect.plural("CITY") == "CITIES")
+    assert(inflect.singular("Children") == "Child")
+    assert(inflect.plural("I") == "Is")
+}
+
+branch test_phrases_change_the_last_word() {
+    assert(inflect.plural("ice cream") == "ice creams")
+    assert(inflect.plural("big Box") == "big Boxes")
+    assert(inflect.singular("old women") == "old woman")
+    assert(inflect.plural("") == "")
+    assert(inflect.plural("trailing ") == "trailing ")
+}
+
+branch test_pluralize_and_quantity() {
+    assert(inflect.pluralize("file", 1) == "file")
+    assert(inflect.pluralize("file", -1) == "file")
+    assert(inflect.pluralize("file", 0) == "files")
+    assert(inflect.pluralize("file", 2) == "files")
+    assert(inflect.quantity(1, "box") == "1 box")
+    assert(inflect.quantity(3, "box") == "3 boxes")
+    assert(inflect.quantity(0, "child") == "0 children")
+}
+
+branch test_article() {
+    plant cases: map[str, str] = {
+        "apple": "an apple",
+        "banana": "a banana",
+        "hour": "an hour",
+        "honest answer": "an honest answer",
+        "user": "a user",
+        "university": "a university",
+        "European": "a European",
+        "one-off": "a one-off",
+        "FBI agent": "an FBI agent",
+        "UFO": "a UFO",
+        "MP3 player": "an MP3 player",
+        "umbrella": "an umbrella",
+        "x": "a x",
+    }
+    for word, want in cases {
+        assert(inflect.with_article(word) == want, "{word}: {inflect.with_article(word)}")
+    }
+    assert(inflect.article("") == "a")
+}
+
+branch test_ordinal() {
+    plant cases: map[int, str] = {0: "0th", 1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 11: "11th", 12: "12th", 13: "13th", 21: "21st", 22: "22nd", 101: "101st", 111: "111th", 112: "112th", 1003: "1003rd", -1: "-1st"}
+    for n, want in cases {
+        assert(inflect.ordinal(n) == want, "{n}: {inflect.ordinal(n)}")
+    }
+}
+
+branch test_number_to_words() {
+    plant cases: map[int, str] = {
+        0: "zero",
+        7: "seven",
+        13: "thirteen",
+        20: "twenty",
+        42: "forty-two",
+        100: "one hundred",
+        101: "one hundred one",
+        999: "nine hundred ninety-nine",
+        1000: "one thousand",
+        1234: "one thousand two hundred thirty-four",
+        1000001: "one million one",
+        -45: "minus forty-five",
+        2000000000: "two billion",
+    }
+    for n, want in cases {
+        assert(inflect.number_to_words(n) == want, "{n}: {inflect.number_to_words(n)}")
+    }
+}
+
+branch test_number_to_words_limits() {
+    plant top = inflect.number_to_words(math.MAX_INT)
+    assert(top.starts_with("nine quintillion two hundred twenty-three quadrillion"), top)
+    assert(top.ends_with("eight hundred seven"), top)
+    plant bottom = inflect.number_to_words(math.MIN_INT)
+    assert(bottom.starts_with("minus nine quintillion"), bottom)
+    assert(bottom.ends_with("eight hundred eight"), bottom)
+}
+
+branch test_ordinal_words() {
+    plant cases: map[int, str] = {
+        1: "first",
+        2: "second",
+        3: "third",
+        5: "fifth",
+        8: "eighth",
+        9: "ninth",
+        12: "twelfth",
+        20: "twentieth",
+        21: "twenty-first",
+        42: "forty-second",
+        100: "one hundredth",
+        1001: "one thousand first",
+        0: "zeroth",
+    }
+    for n, want in cases {
+        assert(inflect.ordinal_words(n) == want, "{n}: {inflect.ordinal_words(n)}")
+    }
+}
+
+branch test_words() {
+    assert(inflect.words("parseHTTPResponse2") == ["parse", "HTTP", "Response2"])
+    assert(inflect.words("XMLHttpRequest") == ["XML", "Http", "Request"])
+    assert(inflect.words("  hello_world-fooBar ") == ["hello", "world", "foo", "Bar"])
+    assert(inflect.words("version2Beta") == ["version2", "Beta"])
+    assert(inflect.words("café au lait") == ["café", "au", "lait"])
+    assert(len(inflect.words("")) == 0)
+    assert(len(inflect.words("--__  ")) == 0)
+}
+
+branch test_case_conversions() {
+    plant text = "user account ID"
+    assert(inflect.camel_case(text) == "userAccountId", inflect.camel_case(text))
+    assert(inflect.pascal_case(text) == "UserAccountId")
+    assert(inflect.snake_case(text) == "user_account_id")
+    assert(inflect.kebab_case(text) == "user-account-id")
+    assert(inflect.constant_case(text) == "USER_ACCOUNT_ID")
+    assert(inflect.title_case(text) == "User Account Id")
+    assert(inflect.sentence_case("userAccountId") == "User account id")
+}
+
+branch test_case_conversions_round_trip() {
+    for s in ["userId", "HTTPServer", "some_long_name", "kebab-case-here"] {
+        plant snake = inflect.snake_case(s)
+        assert(inflect.snake_case(inflect.camel_case(snake)) == snake, s)
+        assert(inflect.snake_case(inflect.kebab_case(snake)) == snake, s)
+        assert(inflect.snake_case(inflect.pascal_case(snake)) == snake, s)
+    }
+    assert(inflect.camel_case("HTTPServer") == "httpServer")
+    assert(inflect.snake_case("HTTPServer") == "http_server")
+}
+
+branch test_capitalize() {
+    assert(inflect.capitalize("hELLO") == "Hello")
+    assert(inflect.capitalize("") == "")
+    assert(inflect.capitalize("a") == "A")
+    assert(inflect.camel_case("") == "")
+}
+
+branch test_words_ending_in_s() {
+    assert(inflect.plural("gas") == "gases")
+    assert(inflect.plural("lens") == "lenses")
+    assert(inflect.plural("cats") == "cats")
+    assert(inflect.singular("gases") == "gas")
+    assert(inflect.singular("glass") == "glass")
+    assert(inflect.singular("virus") == "virus")
+}

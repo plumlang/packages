@@ -1,0 +1,290 @@
+## fuzzy: string similarity and fuzzy search.
+##
+## Edit distances (Levenshtein, optimal string alignment), the Jaro and
+## Jaro-Winkler similarities, and a ranked search over a list of
+## candidates. Every function works on characters (code points), not bytes.
+##
+## ```plum
+## seed fuzzy
+## drop(fuzzy.levenshtein("kitten", "sitting"))   # 3
+## drop(fuzzy.search("aple", ["apple", "maple", "grape"]))
+## ```
+
+seed math
+
+## How many single-character insertions, deletions and substitutions turn
+## `a` into `b` (the Levenshtein distance).
+branch levenshtein(a: str, b: str) -> int {
+    plant x = a.chars()
+    plant y = b.chars()
+    if len(x) == 0 {
+        return len(y)
+    }
+    if len(y) == 0 {
+        return len(x)
+    }
+    plant prev: list[int] = []
+    for j in 0..=len(y) {
+        prev.push(j)
+    }
+    for i in 1..=len(x) {
+        plant cur: list[int] = [i]
+        for j in 1..=len(y) {
+            plant cost = if x[i - 1] == y[j - 1] { 0 } else { 1 }
+            cur.push(_min3(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost))
+        }
+        prev = cur
+    }
+    return prev[len(y)]
+}
+
+## Like `levenshtein`, but swapping two adjacent characters also counts as
+## one edit. This is the optimal string alignment distance (the restricted
+## Damerau-Levenshtein distance): no substring is edited twice, so
+## `damerau("CA", "ABC")` is 3, not 2 as the unrestricted distance gives.
+branch damerau(a: str, b: str) -> int {
+    plant x = a.chars()
+    plant y = b.chars()
+    plant n = len(x)
+    plant m = len(y)
+    plant d: list[list[int]] = []
+    for i in 0..=n {
+        plant row: list[int] = []
+        for j in 0..=m {
+            if i == 0 {
+                row.push(j)
+            } else if j == 0 {
+                row.push(i)
+            } else {
+                row.push(0)
+            }
+        }
+        d.push(row)
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            plant cost = if x[i - 1] == y[j - 1] { 0 } else { 1 }
+            plant best = _min3(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and x[i - 1] == y[j - 2] and x[i - 2] == y[j - 1] {
+                best = math.min(best, d[i - 2][j - 2] + 1)
+            }
+            d[i][j] = best
+        }
+    }
+    return d[n][m]
+}
+
+## The Levenshtein distance scaled to a similarity from 0.0 (nothing in
+## common) to 1.0 (equal): 1 - distance / the longer length. Two empty
+## strings are 1.0.
+branch similarity(a: str, b: str) -> float {
+    plant longest = math.max(len(a), len(b))
+    if longest == 0 {
+        return 1.0
+    }
+    return 1.0 - levenshtein(a, b) / longest
+}
+
+## The Jaro similarity, from 0.0 to 1.0: characters in common within a
+## window of half the longer length, and how many of them are out of
+## order. Two empty strings are 1.0; one empty string is 0.0.
+branch jaro(a: str, b: str) -> float {
+    plant x = a.chars()
+    plant y = b.chars()
+    plant n = len(x)
+    plant m = len(y)
+    if n == 0 and m == 0 {
+        return 1.0
+    }
+    if n == 0 or m == 0 {
+        return 0.0
+    }
+    plant window = math.max(math.max(n, m) // 2 - 1, 0)
+    plant x_matched: list[bool] = []
+    for _i in 0..n {
+        x_matched.push(bad)
+    }
+    plant y_matched: list[bool] = []
+    for _j in 0..m {
+        y_matched.push(bad)
+    }
+    plant matches = 0
+    for i in 0..n {
+        plant low = math.max(0, i - window)
+        plant high = math.min(m, i + window + 1)
+        for j in low..high {
+            if not y_matched[j] and x[i] == y[j] {
+                x_matched[i] = good
+                y_matched[j] = good
+                matches += 1
+                break
+            }
+        }
+    }
+    if matches == 0 {
+        return 0.0
+    }
+    plant half_transpositions = 0
+    plant k = 0
+    for i in 0..n {
+        if x_matched[i] {
+            while not y_matched[k] {
+                k += 1
+            }
+            if x[i] != y[k] {
+                half_transpositions += 1
+            }
+            k += 1
+        }
+    }
+    plant t = half_transpositions // 2
+    plant mf = float(matches)
+    return (mf / n + mf / m + (mf - t) / mf) / 3.0
+}
+
+## The Jaro-Winkler similarity, from 0.0 to 1.0: Jaro, raised for strings
+## that share a prefix (up to 4 characters), each prefix character adding
+## `scale` of what is left. `scale` must be from 0.0 to 0.25 (the usual
+## value is 0.1); a `ValueError` otherwise.
+branch jaro_winkler(a: str, b: str, scale: float = 0.1) -> float {
+    if scale < 0.0 or scale > 0.25 {
+        throw ValueError("fuzzy.jaro_winkler: scale {scale} must be from 0.0 to 0.25")
+    }
+    plant j = jaro(a, b)
+    plant x = a.chars()
+    plant y = b.chars()
+    plant prefix = 0
+    while prefix < 4 and prefix < len(x) and prefix < len(y) and x[prefix] == y[prefix] {
+        prefix += 1
+    }
+    return j + prefix * scale * (1.0 - j)
+}
+
+## The length of the longest run of characters `a` and `b` share, in
+## order but not necessarily together (the longest common subsequence).
+branch lcs_length(a: str, b: str) -> int {
+    plant x = a.chars()
+    plant y = b.chars()
+    plant prev: list[int] = []
+    for _j in 0..=len(y) {
+        prev.push(0)
+    }
+    for i in 1..=len(x) {
+        plant cur: list[int] = [0]
+        for j in 1..=len(y) {
+            if x[i - 1] == y[j - 1] {
+                cur.push(prev[j - 1] + 1)
+            } else {
+                cur.push(math.max(prev[j], cur[j - 1]))
+            }
+        }
+        prev = cur
+    }
+    return prev[len(y)]
+}
+
+## Do the characters of `pattern` appear in `text` in order, with anything
+## between them (as in editor "go to file" boxes)? `subsequence("fzy",
+## "fuzzy")` is good. An empty pattern is in every text.
+branch subsequence(pattern: str, text: str) -> bool {
+    plant p = pattern.chars()
+    plant i = 0
+    for ch in text.chars() {
+        if i < len(p) and ch == p[i] {
+            i += 1
+        }
+    }
+    return i == len(p)
+}
+
+## A candidate and how well it matched, from `search`.
+tree Match {
+    ## The candidate, as it was given.
+    text: str
+    ## Where it was in the candidates list.
+    index: int
+    ## The similarity, from 0.0 to 1.0.
+    score: float
+
+    ## The match as `text (score)`, the score to three decimals.
+    branch to_str() -> str => "{self.text} ({self.score:.3})"
+}
+
+## Score `query` against one candidate the way `search` does: the
+## Jaro-Winkler similarity of the two, raised to at least 0.9 + a little
+## when the candidate starts with the query and to at least 0.8 when it
+## contains the query or has its characters in order. When `ignore_case`
+## is good (the default) ASCII capitals and small letters are the same.
+branch score(query: str, candidate: str, ignore_case: bool = good) -> float {
+    plant q = if ignore_case { query.lower() } else { query }
+    plant c = if ignore_case { candidate.lower() } else { candidate }
+    if q == c {
+        return 1.0
+    }
+    plant s = jaro_winkler(q, c)
+    if q != "" {
+        if c.starts_with(q) {
+            s = math.max(s, 0.9 + 0.09 * len(q) / len(c))
+        } else if c.contains(q) {
+            s = math.max(s, 0.8 + 0.09 * len(q) / len(c))
+        } else if subsequence(q, c) {
+            s = math.max(s, 0.7 + 0.09 * len(q) / len(c))
+        }
+    }
+    return s
+}
+
+## The candidates that match `query` with a `score` of at least
+## `threshold`, best first (equal scores keep the candidates' order), at
+## most `limit` of them (0 means no limit).
+branch search(query: str, candidates: list[str], threshold: float = 0.7, limit: int = 0, ignore_case: bool = good) -> list[Match] {
+    if limit < 0 {
+        throw ValueError("fuzzy.search: limit {limit} must not be negative")
+    }
+    plant found: list[Match] = []
+    for i, c in candidates.enumerate() {
+        plant s = score(query, c, ignore_case: ignore_case)
+        if s >= threshold {
+            found.push(Match(c, i, s))
+        }
+    }
+    plant ranked = found.sorted_by((m) => m.index - m.score * 1_000_000_000.0)
+    if limit > 0 and len(ranked) > limit {
+        return ranked[0..limit]
+    }
+    return ranked
+}
+
+## The candidate closest to `query` by `score`, or `none` if there are no
+## candidates or none reaches `threshold`.
+branch best(query: str, candidates: list[str], threshold: float = 0.0, ignore_case: bool = good) -> str? {
+    plant found = search(query, candidates, threshold: threshold, limit: 1, ignore_case: ignore_case)
+    if len(found) == 0 {
+        return none
+    }
+    return found[0].text
+}
+
+## For "did you mean?" messages: the candidates within `max_distance`
+## Levenshtein edits of `word`, nearest first (equal distances keep their
+## order), without `word` itself.
+branch suggest(word: str, candidates: list[str], max_distance: int = 2) -> list[str] {
+    plant near: list[str] = []
+    plant dist: map[str, int] = {:}
+    for c in candidates {
+        if c != word and not (c in dist) {
+            plant d = levenshtein(word, c)
+            if d <= max_distance {
+                dist[c] = d
+                near.push(c)
+            }
+        }
+    }
+    plant order: map[str, int] = {:}
+    for i, c in near.enumerate() {
+        order[c] = i
+    }
+    return near.sorted_by((c) => dist[c] * 1_000_000 + order[c])
+}
+
+branch _min3(a: int, b: int, c: int) -> int => math.min(a, math.min(b, c))
