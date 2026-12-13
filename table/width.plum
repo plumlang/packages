@@ -1,0 +1,255 @@
+## Terminal columns of text: escape sequences count 0, wide characters 2.
+## A small copy of what the `ansi` package does, so `table` needs nothing.
+
+seed utf8
+
+## The escape character.
+root ESC = "\u{1b}"
+
+## The pieces of a text: each escape sequence whole, and each character.
+branch units(text: str) -> list[str] {
+    plant chars = text.chars()
+    plant out: list[str] = []
+    plant i = 0
+    plant n = len(chars)
+    while i < n {
+        if chars[i] != ESC or i + 1 >= n {
+            out.push(chars[i])
+            i += 1
+            continue
+        }
+        plant start = i
+        plant intro = chars[i + 1]
+        i += 2
+        if intro == "[" {
+            while i < n {
+                plant c = utf8.code(chars[i])
+                i += 1
+                if c >= 0x40 and c <= 0x7e {
+                    break
+                }
+            }
+        } else if intro == "]" {
+            while i < n {
+                if chars[i] == "\u{7}" {
+                    i += 1
+                    break
+                }
+                if chars[i] == ESC and i + 1 < n and chars[i + 1] == "\\" {
+                    i += 2
+                    break
+                }
+                i += 1
+            }
+        }
+        out.push(chars[start..i].join(""))
+    }
+    return out
+}
+
+# Wide (two-column) code point ranges, as first, last pairs: East Asian
+# scripts, full-width forms and the common emoji blocks.
+root _WIDE = [
+    0x1100,
+    0x115f,
+    0x2e80,
+    0x303e,
+    0x3041,
+    0x33ff,
+    0x3400,
+    0x4dbf,
+    0x4e00,
+    0x9fff,
+    0xa000,
+    0xa4cf,
+    0xac00,
+    0xd7a3,
+    0xf900,
+    0xfaff,
+    0xfe30,
+    0xfe4f,
+    0xff00,
+    0xff60,
+    0xffe0,
+    0xffe6,
+    0x1f300,
+    0x1f64f,
+    0x1f900,
+    0x1f9ff,
+    0x20000,
+    0x3fffd,
+]
+
+# Zero-width ranges: combining marks, zero-width spaces and joiners,
+# variation selectors.
+root _ZERO = [0x300, 0x36f, 0x200b, 0x200f, 0x20d0, 0x20ff, 0xfe00, 0xfe0f]
+
+branch _in_ranges(c: int, ranges: list[int]) -> bool {
+    plant i = 0
+    while i < len(ranges) {
+        if c >= ranges[i] and c <= ranges[i + 1] {
+            return good
+        }
+        i += 2
+    }
+    return bad
+}
+
+## Columns one unit takes: 0 for an escape sequence, a control character
+## or a combining mark; 2 for a wide character; else 1.
+branch unit_width(u: str) -> int {
+    if u == "" or u.starts_with(ESC) {
+        return 0
+    }
+    plant c = utf8.code(u)
+    if c < 0x300 {
+        return if c < 0x20 or c == 0x7f { 0 } else { 1 }
+    }
+    if _in_ranges(c, _ZERO) {
+        return 0
+    }
+    if _in_ranges(c, _WIDE) {
+        return 2
+    }
+    return 1
+}
+
+## Columns the text takes in a terminal.
+branch width(text: str) -> int {
+    if not text.contains(ESC) and text.byte_len() == len(text) {
+        return len(text)  # plain ASCII
+    }
+    plant total = 0
+    for u in units(text) {
+        total += unit_width(u)
+    }
+    return total
+}
+
+## Is this unit a colour or style sequence (SGR, ending in m)?
+branch is_sgr(u: str) -> bool => u.starts_with(ESC + "[") and u.ends_with("m")
+
+## Is this SGR sequence a full reset?
+branch is_reset(u: str) -> bool => u == ESC + "[0m" or u == ESC + "[m"
+
+## The text cut into lines of at most `limit` columns: at spaces where it
+## can, mid-word where a word is longer than the line. Colours carry over:
+## a line that ends inside a colour is reset, and the next reopens it.
+branch wrap(text: str, limit: int) -> list[str] {
+    plant out: list[str] = []
+    for line in text.split("\n") {
+        for piece in _wrap_line(line, limit) {
+            out.push(piece)
+        }
+    }
+    return out
+}
+
+branch _wrap_line(line: str, limit: int) -> list[str] {
+    if limit < 1 or width(line) <= limit {
+        return [line]
+    }
+    plant us = units(line)
+    plant lines: list[str] = []
+    plant active: list[str] = []  # SGR sequences in effect
+    plant cur: list[str] = []
+    plant cur_w = 0
+    plant i = 0
+    while i < len(us) {
+        # the next word: up to and including a run of non-spaces
+        plant word: list[str] = []
+        plant word_w = 0
+        while i < len(us) and us[i] != " " {
+            word.push(us[i])
+            word_w += unit_width(us[i])
+            i += 1
+        }
+        if cur_w > 0 and cur_w + word_w > limit and word_w <= limit {
+            lines.push(_close(cur, active))
+            cur = active
+            cur_w = 0
+        }
+        for u in word {
+            plant w = unit_width(u)
+            if cur_w + w > limit and cur_w > 0 {
+                lines.push(_close(cur, active))
+                cur = active
+                cur_w = 0
+            }
+            cur.push(u)
+            cur_w += w
+            if is_sgr(u) {
+                active = _track(active, u)
+            }
+        }
+        # the spaces after it
+        while i < len(us) and us[i] == " " {
+            if cur_w + 1 > limit {
+                lines.push(_close(cur, active))
+                cur = active
+                cur_w = 0
+            } else if cur_w > 0 {
+                cur.push(" ")
+                cur_w += 1
+            }
+            i += 1
+        }
+    }
+    if len(cur) > 0 or len(lines) == 0 {
+        lines.push(_close(cur, active))
+    }
+    return lines
+}
+
+# What a style sequence closes or opens: "fg", "bg", "bold", "italic", ...
+branch _category(param: str) -> str {
+    plant n = try int(param) ?? -1
+    if (n >= 30 and n <= 39) or (n >= 90 and n <= 97) {
+        return "fg"
+    }
+    if (n >= 40 and n <= 49) or (n >= 100 and n <= 107) {
+        return "bg"
+    }
+    return match n {
+        1, 2, 22 => "bold"
+        3, 23 => "italic"
+        4, 24 => "underline"
+        5, 25 => "blink"
+        7, 27 => "inverse"
+        8, 28 => "hidden"
+        9, 29 => "strike"
+        else => "other"
+    }
+}
+
+# The SGR sequences in effect after `u`: a reset clears them, a closing
+# code (39, 22, ...) drops what it closes, anything else is added.
+branch _track(active: list[str], u: str) -> list[str] {
+    if is_reset(u) {
+        return []
+    }
+    plant first = u[2..len(u) - 1].split(";")[0]
+    plant n = try int(first) ?? -1
+    if n == 39 or n == 49 or (n >= 22 and n <= 29) {
+        plant cat = _category(first)
+        plant kept: list[str] = []
+        for a in active {
+            if _category(a[2..len(a) - 1].split(";")[0]) != cat {
+                kept.push(a)
+            }
+        }
+        return kept
+    }
+    plant out = active
+    out.push(u)
+    return out
+}
+
+branch _close(cur: list[str], active: list[str]) -> str {
+    plant parts = cur
+    while len(parts) > 0 and parts[len(parts) - 1] == " " {
+        parts.pop()
+    }
+    plant text = parts.join("")
+    return if len(active) > 0 { text + ESC + "[0m" } else { text }
+}

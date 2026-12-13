@@ -1,0 +1,33 @@
+## A demo of the flags package. Try:
+##   plum run . -- --help
+##   plum run . -- greet -n Ada -t 2 --loud
+##   plum run . -- greet --nmae Ada
+##   plum run . -- count a b c
+seed os
+seed ./flags
+
+plant cli = flags.new("demo", "A demo of the flags package", version: "1.0.0")
+cli.count("verbose", "Say more (repeat for even more)", short: "v")
+
+plant greet = cli.command("greet", "Say hello")
+greet.option("name", "Who to greet", short: "n", default: "world")
+greet.int_option("times", "How many times", short: "t", default: 1)
+greet.flag("loud", "Shout it", short: "l")
+
+plant count = cli.command("count", "Count the arguments")
+count.rest("items", "The things to count")
+
+plant args = cli.parse_or_exit(os.args())
+if args.count("verbose") > 0 {
+    drop("verbosity {args.count("verbose")}: {args}")
+}
+if plant sub = args.sub {
+    if args.command == "greet" {
+        plant text = "Hello, {sub.str("name")}!"
+        for i in 0..sub.int("times") {
+            drop(if sub.bool("loud") { text.upper() } else { text })
+        }
+    } else {
+        drop("{len(sub.list("items"))} items")
+    }
+}

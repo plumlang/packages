@@ -1,0 +1,11 @@
+[package]
+name = "table"
+version = "1.0.0"
+entry = "example.plum"
+lib = "table.plum"
+description = "Render rows as aligned text tables: box-drawing, ASCII and Markdown borders, per-column alignment, wrapping to a width, colour-aware"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["table", "cli", "terminal", "text", "markdown", "format"]
+plum = ">=2.3"

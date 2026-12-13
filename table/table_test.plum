@@ -1,0 +1,223 @@
+seed test
+seed ./table
+seed ./width
+
+root E = "\u{1b}"
+
+branch lines(t: table.Table) -> list[str] => t.render().split("\n")
+
+branch test_rounded_default() {
+    plant t = table.new(["a", "bb"])
+    t.add_row(["xyz", "1"])
+    plant want = """
+        ╭─────┬────╮
+        │ a   │ bb │
+        ├─────┼────┤
+        │ xyz │ 1  │
+        ╰─────┴────╯
+        """
+    assert(t.render() + "\n" == want, "\n{t.render()}")
+    assert(str(t) == t.render(), "to_str")
+}
+
+branch test_every_box_style() {
+    plant styles = [table.Border.Light, table.Border.Heavy, table.Border.Double, table.Border.Ascii]
+    plant corners = ["┌", "┏", "╔", "+"]
+    for i in 0..len(styles) {
+        plant t = table.new(["h"]).add_row(["v"]).border(styles[i])
+        plant ls = lines(t)
+        assert(len(ls) == 5, "{styles[i]}: {len(ls)} lines")
+        assert(ls[0].starts_with(corners[i]), "{styles[i]}: {ls[0]}")
+    }
+}
+
+branch test_ascii_exact() {
+    plant out = table.render(["n", "sq"], [["2", "4"], ["10", "100"]], table.Border.Ascii)
+    plant want = """
+        +----+-----+
+        | n  | sq  |
+        +----+-----+
+        | 2  | 4   |
+        | 10 | 100 |
+        +----+-----+
+        """
+    assert(out + "\n" == want, "\n{out}")
+}
+
+branch test_alignment() {
+    plant t = table.new(["l", "r", "c"]).border(table.Border.Ascii)
+    t.add_row(["a", "b", "c"])
+    t.add_row(["long", "long", "longer"])
+    t.align(1, table.Align.Right).align(2, table.Align.Center)
+    plant ls = lines(t)
+    assert(ls[1] == "| l    | r    | c      |", "header stays left: {ls[1]}")
+    assert(ls[3] == "| a    |    b |   c    |", "row: {ls[3]}")
+}
+
+branch test_auto_align() {
+    plant t = table.new(["name", "n", "pct"]).border(table.Border.Blank)
+    t.add_row(["x", "1,200", "5%"])
+    t.add_row(["yy", "-3.5", ""])
+    t.align(0, table.Align.Auto).align(1, table.Align.Auto).align(2, table.Align.Auto)
+    plant ls = lines(t)
+    assert(ls[2] == "x     1,200   5%", "'{ls[2]}'")
+    assert(ls[3] == "yy     -3.5", "'{ls[3]}'")
+}
+
+branch test_is_number() {
+    for yes in ["0", "42", "-1.5", "+3", "1,000", "1_000", "2.5e3", "50%", " 7 "] {
+        assert(table.is_number(yes), "{yes} is a number")
+    }
+    for no in ["", "abc", "1.2.3", "nan", "inf", "-", "1a", "%"] {
+        assert(not table.is_number(no), "{no} is not a number")
+    }
+}
+
+branch test_markdown() {
+    plant t = table.new(["Name", "Qty", "Mid"]).border(table.Border.Markdown)
+    t.add_row(["a|b", "12", "x"])
+    t.add_row(["two\nlines", "3", "y"])
+    t.align(1, table.Align.Right).align(2, table.Align.Center)
+    plant want = """
+        | Name         | Qty | Mid |
+        | ------------ | --: | :-: |
+        | a\\|b         |  12 |  x  |
+        | two<br>lines |   3 |  y  |
+        """
+    assert(t.render() + "\n" == want, "\n{t.render()}")
+}
+
+branch test_blank_without_headers() {
+    plant t = table.new().border(table.Border.Blank)
+    t.add_rows([["a", "b"], ["ccc", "d"]])
+    assert(t.render() == "a    b\nccc  d", "'{t.render()}'")
+}
+
+branch test_ragged_rows_are_filled() {
+    plant t = table.new(["a"]).border(table.Border.Ascii)
+    t.add_row(["1", "2", "3"])
+    assert(t.column_count() == 3, "3 columns")
+    plant ls = lines(t)
+    assert(ls[1] == "| a |   |   |", "'{ls[1]}'")
+}
+
+branch test_empty_table() {
+    assert(table.new().render() == "", "empty")
+    plant only_head = table.new(["x"]).border(table.Border.Ascii)
+    assert(len(lines(only_head)) == 3, "header only:\n{only_head}")
+}
+
+branch test_empty_cells_keep_width_one() {
+    plant t = table.new().border(table.Border.Ascii).add_row(["", ""])
+    assert(lines(t)[1] == "|   |   |", "'{lines(t)[1]}'")
+}
+
+branch test_row_lines() {
+    plant t = table.new(["h"]).border(table.Border.Ascii).add_rows([["1"], ["2"], ["3"]])
+    t.row_lines = good
+    assert(len(lines(t)) == 9, "\n{t}")
+}
+
+branch test_padding() {
+    plant t = table.new(["a"]).border(table.Border.Ascii).add_row(["b"])
+    t.padding = 0
+    assert(lines(t)[1] == "|a|", lines(t)[1])
+    t.padding = 2
+    assert(lines(t)[1] == "|  a  |", lines(t)[1])
+    t.padding = -1
+    plant e = test.throws(() => {
+        t.render()
+    })
+    assert(e is ValueError, "negative padding")
+}
+
+branch test_multiline_cells() {
+    plant t = table.new().border(table.Border.Ascii).add_row(["one\ntwo", "x"])
+    plant ls = lines(t)
+    assert(ls[1] == "| one | x |" and ls[2] == "| two |   |", "\n{t}")
+}
+
+branch test_column_width_wraps() {
+    plant t = table.new().border(table.Border.Ascii).add_row(["the quick brown fox"])
+    t.column_width(0, 9)
+    plant ls = lines(t)
+    assert(ls[1] == "| the quick |", ls[1])
+    assert(ls[2] == "| brown fox |", ls[2])
+}
+
+branch test_long_words_break() {
+    plant t = table.new().border(table.Border.Ascii).add_row(["abcdefgh"]).column_width(0, 3)
+    plant ls = lines(t)
+    assert(ls[1] == "| abc |" and ls[2] == "| def |" and ls[3] == "| gh  |", "\n{t}")
+}
+
+branch test_max_width_fits() {
+    plant t = table.new(["id", "description"])
+    t.add_row(["1", "a fairly long description that will not fit in a narrow terminal"])
+    t.width(30)
+    for line in lines(t) {
+        assert(width.width(line) <= 30, "too wide ({width.width(line)}): {line}")
+    }
+    assert(lines(t)[1].contains("id"), "keeps the short column")
+}
+
+branch test_max_width_too_small_stops() {
+    plant t = table.new(["abc", "def"]).border(table.Border.Ascii).width(3)
+    plant ls = lines(t)
+    assert(ls[0] == "+---+---+", "as narrow as it gets: {ls[0]}")
+}
+
+branch test_bad_arguments() {
+    plant t = table.new()
+    for f in [
+        () => {
+            t.align(-1, table.Align.Left)
+        },
+        () => {
+            t.column_width(0, 0)
+        },
+        () => {
+            t.width(-5)
+        },
+    ] {
+        plant e = test.throws(f)
+        assert(e is ValueError, "{type_of(e)}")
+    }
+}
+
+branch test_colour_and_wide_cells_line_up() {
+    plant red = "{E}[31mred{E}[39m"
+    plant t = table.new(["c"]).border(table.Border.Ascii)
+    t.add_row([red])
+    t.add_row(["日本語"])
+    t.add_row(["x"])
+    plant ls = lines(t)
+    assert(ls[3] == "| {red}    |", ls[3])
+    assert(ls[4] == "| 日本語 |", ls[4])
+    assert(ls[5] == "| x      |", ls[5])
+}
+
+branch test_wrapping_keeps_colours() {
+    plant cell = "{E}[32mgreen words here{E}[39m"
+    plant got = width.wrap(cell, 6)
+    assert(len(got) == 3, "{got}")
+    assert(got[0] == "{E}[32mgreen{E}[0m", "first line is reset: {got[0]}")
+    assert(got[1] == "{E}[32mwords{E}[0m", "second reopens: {got[1]}")
+    assert(got[2] == "{E}[32mhere{E}[39m", "{got[2]}")
+}
+
+branch test_width_helper() {
+    assert(width.width("abc") == 3, "ascii")
+    assert(width.width("{E}[1mab{E}[0m") == 2, "sgr")
+    assert(width.width("é") == 1 and width.width("e\u{301}") == 1, "accents")
+    assert(width.width("\u{1F351}x") == 3, "emoji")
+    assert(width.wrap("", 5) == [""], "empty wraps to one line")
+    assert(width.wrap("a  b", 1) == ["a", "b"], "{width.wrap("a  b", 1)}")
+}
+
+branch test_from_records() {
+    plant t = table.from_records([{"a": "1", "b": "2"}, {"b": "3", "c": "4"}])
+    assert(t.headers == ["a", "b", "c"], "{t.headers}")
+    assert(t.rows == [["1", "2", ""], ["", "3", "4"]], "{t.rows}")
+    assert(table.from_records([]).render() == "", "no records")
+}

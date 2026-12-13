@@ -1,0 +1,466 @@
+## ansi: colours and styles for terminal text, with ANSI escape codes.
+##
+## Every function that styles text gives the text back unchanged when
+## colour is off: when `NO_COLOR` is set, when standard output isn't a
+## terminal, or after `set_enabled(bad)`. `FORCE_COLOR` turns it on.
+##
+##     seed ansi
+##     drop(ansi.bold(ansi.green("ok")) + " 3 passed")
+
+seed os
+seed utf8
+
+## The escape character that starts every ANSI sequence.
+root ESC = "\u{1b}"
+
+## The sequence that turns every colour and style off.
+root RESET = "\u{1b}[0m"
+
+# -1: not decided yet, 0: off, 1: on
+plant _state = -1
+
+## Whether colour is on, decided from the environment the first time it's
+## asked (see `color_from_env`) unless `set_enabled` decided it already.
+branch enabled() -> bool {
+    if _state < 0 {
+        _state = if color_from_env(os.env("NO_COLOR"), os.env("FORCE_COLOR"), os.env("TERM"), _stdout_is_tty()) {
+            1
+        } else {
+            0
+        }
+    }
+    return _state == 1
+}
+
+## Turn colour on or off for the rest of the program, whatever the
+## environment says (for a `--color` / `--no-color` option, or tests).
+branch set_enabled(on: bool) {
+    _state = if on { 1 } else { 0 }
+}
+
+## The rule `enabled` follows, given the environment: `NO_COLOR` set to
+## anything but "" turns colour off; otherwise `FORCE_COLOR` set to
+## anything but "" or "0" turns it on; otherwise `TERM=dumb` turns it off;
+## otherwise colour is on when standard output is a terminal (`tty`).
+branch color_from_env(no_color: str?, force_color: str?, term: str?, tty: bool) -> bool {
+    if (no_color ?? "") != "" {
+        return bad
+    }
+    plant force = force_color ?? ""
+    if force != "" and force != "0" {
+        return good
+    }
+    if force == "0" and force_color != none {
+        return bad
+    }
+    if (term ?? "") == "dumb" {
+        return bad
+    }
+    return tty
+}
+
+# Is standard output a terminal? There is no isatty in the standard
+# library, so ask the shell. On Windows only modern terminals (Windows
+# Terminal, ConEmu, ANSICON) are taken as colour terminals.
+branch _stdout_is_tty() -> bool {
+    plant platform = os.platform()
+    if platform == "windows" {
+        return os.env("WT_SESSION") != none or os.env("ANSICON") != none or (os.env("ConEmuANSI") ?? "") == "ON"
+    }
+    if platform == "wasm" {
+        return bad
+    }
+    return (try os.run("[ -t 1 ]") ?? 1) == 0
+}
+
+## `text` between the SGR codes `open` and `close` (the numbers only, like
+## "1" and "22"), when colour is on. Inner text that closes the same style
+## reopens it, so `red("a " + blue("b") + " c")` keeps " c" red.
+branch wrap(text: str, open: str, close: str) -> str {
+    if not enabled() or text == "" {
+        return text
+    }
+    plant o = "{ESC}[{open}m"
+    plant c = "{ESC}[{close}m"
+    return o + text.replace(c, c + o) + c
+}
+
+# ---- styles ----
+
+## Bold (bright) text.
+branch bold(text: str) -> str => wrap(text, "1", "22")
+## Dim (faint) text.
+branch dim(text: str) -> str => wrap(text, "2", "22")
+## Italic text (not every terminal shows it).
+branch italic(text: str) -> str => wrap(text, "3", "23")
+## Underlined text.
+branch underline(text: str) -> str => wrap(text, "4", "24")
+## Blinking text (most terminals ignore it).
+branch blink(text: str) -> str => wrap(text, "5", "25")
+## Foreground and background swapped.
+branch inverse(text: str) -> str => wrap(text, "7", "27")
+## Hidden text (still copied with the mouse).
+branch hidden(text: str) -> str => wrap(text, "8", "28")
+## Struck-through text.
+branch strike(text: str) -> str => wrap(text, "9", "29")
+
+# ---- the 16 colours ----
+
+## Black text.
+branch black(text: str) -> str => wrap(text, "30", "39")
+## Red text.
+branch red(text: str) -> str => wrap(text, "31", "39")
+## Green text.
+branch green(text: str) -> str => wrap(text, "32", "39")
+## Yellow text.
+branch yellow(text: str) -> str => wrap(text, "33", "39")
+## Blue text.
+branch blue(text: str) -> str => wrap(text, "34", "39")
+## Magenta text.
+branch magenta(text: str) -> str => wrap(text, "35", "39")
+## Cyan text.
+branch cyan(text: str) -> str => wrap(text, "36", "39")
+## White text.
+branch white(text: str) -> str => wrap(text, "37", "39")
+## Grey text (bright black).
+branch gray(text: str) -> str => wrap(text, "90", "39")
+## Bright red text.
+branch bright_red(text: str) -> str => wrap(text, "91", "39")
+## Bright green text.
+branch bright_green(text: str) -> str => wrap(text, "92", "39")
+## Bright yellow text.
+branch bright_yellow(text: str) -> str => wrap(text, "93", "39")
+## Bright blue text.
+branch bright_blue(text: str) -> str => wrap(text, "94", "39")
+## Bright magenta text.
+branch bright_magenta(text: str) -> str => wrap(text, "95", "39")
+## Bright cyan text.
+branch bright_cyan(text: str) -> str => wrap(text, "96", "39")
+## Bright white text.
+branch bright_white(text: str) -> str => wrap(text, "97", "39")
+
+## Text on a black background.
+branch bg_black(text: str) -> str => wrap(text, "40", "49")
+## Text on a red background.
+branch bg_red(text: str) -> str => wrap(text, "41", "49")
+## Text on a green background.
+branch bg_green(text: str) -> str => wrap(text, "42", "49")
+## Text on a yellow background.
+branch bg_yellow(text: str) -> str => wrap(text, "43", "49")
+## Text on a blue background.
+branch bg_blue(text: str) -> str => wrap(text, "44", "49")
+## Text on a magenta background.
+branch bg_magenta(text: str) -> str => wrap(text, "45", "49")
+## Text on a cyan background.
+branch bg_cyan(text: str) -> str => wrap(text, "46", "49")
+## Text on a white background.
+branch bg_white(text: str) -> str => wrap(text, "47", "49")
+## Text on a grey (bright black) background.
+branch bg_gray(text: str) -> str => wrap(text, "100", "49")
+
+# ---- 256 and true colours ----
+
+branch _check_byte(n: int, what: str) {
+    if n < 0 or n > 255 {
+        throw ValueError("{what} must be 0 to 255, not {n}")
+    }
+}
+
+## Text in colour `n` of the 256-colour palette (0 to 255; a ValueError
+## otherwise).
+branch fg256(n: int, text: str) -> str {
+    _check_byte(n, "a 256-colour number")
+    return wrap(text, "38;5;{n}", "39")
+}
+
+## Text on background colour `n` of the 256-colour palette.
+branch bg256(n: int, text: str) -> str {
+    _check_byte(n, "a 256-colour number")
+    return wrap(text, "48;5;{n}", "49")
+}
+
+## Text in a true (24-bit) colour; each part 0 to 255.
+branch rgb(r: int, g: int, b: int, text: str) -> str {
+    _check_byte(r, "red")
+    _check_byte(g, "green")
+    _check_byte(b, "blue")
+    return wrap(text, "38;2;{r};{g};{b}", "39")
+}
+
+## Text on a true (24-bit) colour background.
+branch bg_rgb(r: int, g: int, b: int, text: str) -> str {
+    _check_byte(r, "red")
+    _check_byte(g, "green")
+    _check_byte(b, "blue")
+    return wrap(text, "48;2;{r};{g};{b}", "49")
+}
+
+## The red, green and blue of a "#rrggbb" or "#rgb" colour (the `#` is
+## optional); a ValueError if it isn't one.
+branch parse_hex(color: str) -> list[int] {
+    plant h = color.lower()
+    if h.starts_with("#") {
+        h = h[1..len(h)]
+    }
+    if len(h) == 3 {
+        h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2]
+    }
+    if len(h) != 6 {
+        throw ValueError("'{color}' is not a #rrggbb colour")
+    }
+    plant out: list[int] = []
+    for i in 0..3 {
+        plant v = 0
+        for ch in h[i * 2..i * 2 + 2].chars() {
+            if plant d = "0123456789abcdef".find(ch) {
+                v = v * 16 + d
+            } else {
+                throw ValueError("'{color}' is not a #rrggbb colour")
+            }
+        }
+        out.push(v)
+    }
+    return out
+}
+
+## Text in a "#rrggbb" colour.
+branch hex(color: str, text: str) -> str {
+    plant c = parse_hex(color)
+    return rgb(c[0], c[1], c[2], text)
+}
+
+## Text on a "#rrggbb" background.
+branch bg_hex(color: str, text: str) -> str {
+    plant c = parse_hex(color)
+    return bg_rgb(c[0], c[1], c[2], text)
+}
+
+## Text with styles and colours named in a list, applied in order:
+## `style("Done", ["bold", "green"])`. The names are the functions of this
+## module that take only text ("red", "bg_blue", "underline", ...); an
+## unknown name is a ValueError.
+branch style(text: str, names: list[str]) -> str {
+    plant out = text
+    for name in names {
+        out = _apply(name, out)
+    }
+    return out
+}
+
+branch _apply(name: str, t: str) -> str => match name {
+    "bold" => bold(t)
+    "dim" => dim(t)
+    "italic" => italic(t)
+    "underline" => underline(t)
+    "blink" => blink(t)
+    "inverse" => inverse(t)
+    "hidden" => hidden(t)
+    "strike" => strike(t)
+    "black" => black(t)
+    "red" => red(t)
+    "green" => green(t)
+    "yellow" => yellow(t)
+    "blue" => blue(t)
+    "magenta" => magenta(t)
+    "cyan" => cyan(t)
+    "white" => white(t)
+    "gray", "grey" => gray(t)
+    "bright_red" => bright_red(t)
+    "bright_green" => bright_green(t)
+    "bright_yellow" => bright_yellow(t)
+    "bright_blue" => bright_blue(t)
+    "bright_magenta" => bright_magenta(t)
+    "bright_cyan" => bright_cyan(t)
+    "bright_white" => bright_white(t)
+    "bg_black" => bg_black(t)
+    "bg_red" => bg_red(t)
+    "bg_green" => bg_green(t)
+    "bg_yellow" => bg_yellow(t)
+    "bg_blue" => bg_blue(t)
+    "bg_magenta" => bg_magenta(t)
+    "bg_cyan" => bg_cyan(t)
+    "bg_white" => bg_white(t)
+    "bg_gray", "bg_grey" => bg_gray(t)
+    else => _unknown_style(name)
+}
+
+branch _unknown_style(name: str) -> str {
+    throw ValueError("unknown style '{name}'")
+}
+
+## A clickable hyperlink (OSC 8) in terminals that support them; just the
+## text when colour is off.
+branch link(url: str, text: str) -> str {
+    if not enabled() {
+        return text
+    }
+    return "{ESC}]8;;{url}{ESC}\\{text}{ESC}]8;;{ESC}\\"
+}
+
+# ---- the cursor and the screen ----
+
+## The sequence that turns every colour and style off ("" when colour is
+## off).
+branch reset() -> str => if enabled() { RESET } else { "" }
+
+## Move the cursor up `n` lines ("" when colour is off, like every cursor
+## sequence).
+branch cursor_up(n: int = 1) -> str => if enabled() and n > 0 { "{ESC}[{n}A" } else { "" }
+## Move the cursor down `n` lines.
+branch cursor_down(n: int = 1) -> str => if enabled() and n > 0 { "{ESC}[{n}B" } else { "" }
+## Move the cursor to column `n` (1 is the first).
+branch cursor_column(n: int = 1) -> str => if enabled() { "{ESC}[{n}G" } else { "" }
+## Hide the cursor.
+branch hide_cursor() -> str => if enabled() { "{ESC}[?25l" } else { "" }
+## Show the cursor again.
+branch show_cursor() -> str => if enabled() { "{ESC}[?25h" } else { "" }
+## Erase the line the cursor is on and go back to its start.
+branch clear_line() -> str => if enabled() { "\r{ESC}[2K" } else { "" }
+## Erase the screen and move the cursor to the top left.
+branch clear_screen() -> str => if enabled() { "{ESC}[2J{ESC}[H" } else { "" }
+
+# ---- taking it apart ----
+
+## The text without any ANSI escape sequences (colours, styles, cursor
+## moves and OSC sequences such as hyperlinks).
+branch strip(text: str) -> str {
+    if not text.contains(ESC) {
+        return text
+    }
+    plant chars = text.chars()
+    plant out: list[str] = []
+    plant i = 0
+    plant n = len(chars)
+    while i < n {
+        plant ch = chars[i]
+        if ch != ESC {
+            out.push(ch)
+            i += 1
+            continue
+        }
+        if i + 1 >= n {
+            i += 1
+            continue
+        }
+        plant intro = chars[i + 1]
+        if intro == "[" {
+            # CSI: parameters, then one final character from @ to ~
+            i += 2
+            while i < n {
+                plant c = utf8.code(chars[i])
+                i += 1
+                if c >= 0x40 and c <= 0x7e {
+                    break
+                }
+            }
+        } else if intro == "]" {
+            # OSC: up to BEL or ESC \
+            i += 2
+            while i < n {
+                if chars[i] == "\u{7}" {
+                    i += 1
+                    break
+                }
+                if chars[i] == ESC and i + 1 < n and chars[i + 1] == "\\" {
+                    i += 2
+                    break
+                }
+                i += 1
+            }
+        } else {
+            i += 2  # a two-character escape
+        }
+    }
+    return out.join("")
+}
+
+# Wide (two-column) code point ranges, as first, last pairs: East Asian
+# scripts, full-width forms and the common emoji blocks.
+root _WIDE = [
+    0x1100,
+    0x115f,
+    0x2e80,
+    0x303e,
+    0x3041,
+    0x33ff,
+    0x3400,
+    0x4dbf,
+    0x4e00,
+    0x9fff,
+    0xa000,
+    0xa4cf,
+    0xac00,
+    0xd7a3,
+    0xf900,
+    0xfaff,
+    0xfe30,
+    0xfe4f,
+    0xff00,
+    0xff60,
+    0xffe0,
+    0xffe6,
+    0x1f300,
+    0x1f64f,
+    0x1f900,
+    0x1f9ff,
+    0x20000,
+    0x3fffd,
+]
+
+# Zero-width ranges: combining marks, zero-width spaces and joiners,
+# variation selectors.
+root _ZERO = [0x300, 0x36f, 0x200b, 0x200f, 0x20d0, 0x20ff, 0xfe00, 0xfe0f]
+
+branch _in_ranges(c: int, ranges: list[int]) -> bool {
+    plant i = 0
+    while i < len(ranges) {
+        if c >= ranges[i] and c <= ranges[i + 1] {
+            return good
+        }
+        i += 2
+    }
+    return bad
+}
+
+## How many terminal columns one character takes: 2 for wide East Asian
+## characters and most emoji, 0 for combining marks and zero-width
+## characters, else 1.
+branch char_width(ch: str) -> int {
+    if ch == "" {
+        return 0
+    }
+    plant c = utf8.code(ch)
+    if c < 0x300 {
+        return if c < 0x20 or c == 0x7f { 0 } else { 1 }
+    }
+    if _in_ranges(c, _ZERO) {
+        return 0
+    }
+    if _in_ranges(c, _WIDE) {
+        return 2
+    }
+    return 1
+}
+
+## How many terminal columns the text takes, leaving out escape sequences
+## and counting wide characters as 2.
+branch width(text: str) -> int {
+    plant total = 0
+    for ch in strip(text).chars() {
+        total += char_width(ch)
+    }
+    return total
+}
+
+## The text padded with spaces on the right up to `columns` wide (by
+## `width`, so colours don't count).
+branch pad_end(text: str, columns: int) -> str {
+    plant w = width(text)
+    return if w >= columns { text } else { text + " ".repeat(columns - w) }
+}
+
+## The text padded with spaces on the left up to `columns` wide.
+branch pad_start(text: str, columns: int) -> str {
+    plant w = width(text)
+    return if w >= columns { text } else { " ".repeat(columns - w) + text }
+}

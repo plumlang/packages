@@ -1,0 +1,135 @@
+seed test
+seed ./ansi
+
+root E = "\u{1b}"
+
+branch test_colours_when_on() {
+    ansi.set_enabled(good)
+    assert(ansi.red("hi") == "{E}[31mhi{E}[39m", "red: {ansi.red("hi")}")
+    assert(ansi.bold("b") == "{E}[1mb{E}[22m", "bold")
+    assert(ansi.bg_blue("x") == "{E}[44mx{E}[49m", "bg_blue")
+    assert(ansi.gray("g") == "{E}[90mg{E}[39m", "gray")
+    assert(ansi.bright_cyan("c") == "{E}[96mc{E}[39m", "bright_cyan")
+}
+
+branch test_everything_plain_when_off() {
+    ansi.set_enabled(bad)
+    assert(ansi.red("hi") == "hi", "red")
+    assert(ansi.style("x", ["bold", "underline", "bg_red"]) == "x", "style")
+    assert(ansi.rgb(1, 2, 3, "t") == "t", "rgb")
+    assert(ansi.link("https://plum.elixpo.com", "plum") == "plum", "link")
+    assert(ansi.clear_line() == "" and ansi.hide_cursor() == "" and ansi.reset() == "", "cursor")
+    assert(not ansi.enabled(), "enabled")
+}
+
+branch test_empty_text_has_no_codes() {
+    ansi.set_enabled(good)
+    assert(ansi.red("") == "", "empty")
+}
+
+branch test_nesting_reopens_outer_colour() {
+    ansi.set_enabled(good)
+    plant s = ansi.red("a " + ansi.blue("b") + " c")
+    assert(s == "{E}[31ma {E}[34mb{E}[39m{E}[31m c{E}[39m", "nested: {s}")
+    assert(ansi.strip(s) == "a b c", "strip nested")
+}
+
+branch test_256_and_rgb() {
+    ansi.set_enabled(good)
+    assert(ansi.fg256(208, "o") == "{E}[38;5;208mo{E}[39m", "fg256")
+    assert(ansi.bg256(0, "o") == "{E}[48;5;0mo{E}[49m", "bg256")
+    assert(ansi.rgb(255, 136, 0, "o") == "{E}[38;2;255;136;0mo{E}[39m", "rgb")
+    assert(ansi.bg_rgb(1, 2, 3, "o") == "{E}[48;2;1;2;3mo{E}[49m", "bg_rgb")
+    assert(ansi.hex("#ff8800", "o") == ansi.rgb(255, 136, 0, "o"), "hex")
+    assert(ansi.bg_hex("f80", "o") == ansi.bg_rgb(255, 136, 0, "o"), "short hex")
+}
+
+branch test_out_of_range_colours_throw() {
+    ansi.set_enabled(good)
+    plant e = test.throws(() => {
+        ansi.fg256(256, "x")
+    })
+    assert(e is ValueError and e.message.contains("256"), e.message)
+    plant e2 = test.throws(() => {
+        ansi.rgb(0, -1, 0, "x")
+    })
+    assert(e2.message.contains("green"), e2.message)
+}
+
+branch test_parse_hex() {
+    plant c = ansi.parse_hex("#0A0b0C")
+    assert(c == [10, 11, 12], "{c}")
+    for bad_hex in ["#12", "#gg0000", "1234567", ""] {
+        plant e = test.throws(() => {
+            ansi.parse_hex(bad_hex)
+        })
+        assert(e is ValueError, "{bad_hex}")
+    }
+}
+
+branch test_style_by_name() {
+    ansi.set_enabled(good)
+    assert(ansi.style("x", ["bold", "green"]) == ansi.green(ansi.bold("x")), "style order")
+    assert(ansi.style("x", []) == "x", "no styles")
+    assert(ansi.style("x", ["grey"]) == ansi.gray("x"), "grey spelling")
+    plant e = test.throws(() => {
+        ansi.style("x", ["purple"])
+    })
+    assert(e.message.contains("purple"), e.message)
+}
+
+branch test_strip() {
+    ansi.set_enabled(good)
+    assert(ansi.strip("plain") == "plain", "plain")
+    assert(ansi.strip(ansi.style("ok", ["bold", "red", "bg_white"])) == "ok", "styles")
+    assert(ansi.strip(ansi.link("https://x.y", "site")) == "site", "osc 8")
+    assert(ansi.strip("a{E}]0;title\u{7}b") == "ab", "osc with bel")
+    assert(ansi.strip("{E}[2K\rx{E}[1A") == "\rx", "cursor")
+    assert(ansi.strip("end{E}") == "end", "lone escape")
+    assert(ansi.strip("{E}[38;2;1;2;3mé{E}[0m") == "é", "unicode")
+}
+
+branch test_width() {
+    ansi.set_enabled(good)
+    assert(ansi.width("") == 0, "empty")
+    assert(ansi.width(ansi.red("abc")) == 3, "colour doesn't count")
+    assert(ansi.width("日本") == 4, "wide: {ansi.width("日本")}")
+    assert(ansi.width("e\u{301}") == 1, "combining mark")
+    assert(ansi.width("\u{1F351}") == 2, "emoji")
+    assert(ansi.char_width("\t") == 0 and ansi.char_width("") == 0, "control")
+}
+
+branch test_padding() {
+    ansi.set_enabled(good)
+    plant p = ansi.pad_end(ansi.red("ab"), 4)
+    assert(ansi.strip(p) == "ab  ", "pad_end '{p}'")
+    assert(ansi.pad_start("日", 3) == " 日", "pad_start wide")
+    assert(ansi.pad_end("long", 2) == "long", "never cuts")
+}
+
+branch test_color_from_env() {
+    assert(not ansi.color_from_env("1", "1", none, good), "NO_COLOR wins")
+    assert(ansi.color_from_env("", none, none, good), "empty NO_COLOR is ignored")
+    assert(ansi.color_from_env(none, "1", none, bad), "FORCE_COLOR without a tty")
+    assert(not ansi.color_from_env(none, "0", none, good), "FORCE_COLOR=0")
+    assert(not ansi.color_from_env(none, none, "dumb", good), "dumb terminal")
+    assert(ansi.color_from_env(none, none, "xterm", good), "tty")
+    assert(not ansi.color_from_env(none, none, "xterm", bad), "pipe")
+}
+
+branch test_cursor_codes() {
+    ansi.set_enabled(good)
+    assert(ansi.cursor_up(2) == "{E}[2A", "up")
+    assert(ansi.cursor_up(0) == "", "up 0")
+    assert(ansi.cursor_down() == "{E}[1B", "down")
+    assert(ansi.cursor_column(5) == "{E}[5G", "column")
+    assert(ansi.clear_line() == "\r{E}[2K", "clear_line")
+    assert(ansi.show_cursor() == "{E}[?25h", "show")
+    assert(ansi.clear_screen() == "{E}[2J{E}[H", "screen")
+    assert(ansi.reset() == ansi.RESET, "reset")
+}
+
+branch test_enabled_is_decided_once() {
+    plant first = ansi.enabled()
+    assert(ansi.enabled() == first, "stable")
+}

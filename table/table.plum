@@ -1,0 +1,430 @@
+## table: rows as aligned text tables, for terminals and Markdown.
+##
+##     seed table
+##     plant t = table.new(["Name", "Qty"])
+##     t.add_row(["plums", "12"])
+##     t.align(1, table.Align.Right)
+##     drop(t)
+##
+## Widths are terminal columns: colour codes count 0 and wide characters 2,
+## so coloured or CJK cells line up.
+
+seed ./width
+
+## How the lines around and between cells are drawn.
+kind Border {
+    ## Box-drawing lines: ┌─┬─┐
+    Light
+    ## Box-drawing lines with round corners: ╭─┬─╮ (the default)
+    Rounded
+    ## Thick box-drawing lines: ┏━┳━┓
+    Heavy
+    ## Double box-drawing lines: ╔═╦═╗
+    Double
+    ## Plain ASCII: +-+-+ and |
+    Ascii
+    ## A GitHub-flavoured Markdown table
+    Markdown
+    ## No lines at all: columns separated by spaces
+    Blank
+}
+
+## Where text sits within its column.
+kind Align {
+    ## Against the left edge (the default).
+    Left
+    ## Against the right edge.
+    Right
+    ## In the middle (an odd space goes on the right).
+    Center
+    ## Right if every cell of the column below the header is a number, else left.
+    Auto
+}
+
+## The characters of a border: horizontal, vertical, then the corners and
+## crossings of the top, middle and bottom lines, left to right.
+branch _chars(b: Border) -> list[str] => match b {
+    Light => "─│┌┬┐├┼┤└┴┘".chars()
+    Rounded => "─│╭┬╮├┼┤╰┴╯".chars()
+    Heavy => "━┃┏┳┓┣╋┫┗┻┛".chars()
+    Double => "═║╔╦╗╠╬╣╚╩╝".chars()
+    Ascii => "-|+++++++++".chars()
+    Markdown => "-||||||||||".chars()
+    Blank => "           ".chars()
+}
+
+## A table: headers, rows of cells, and how to draw them. Build it with
+## `new`, fill it with `add_row`, and print it (or call `render`).
+tree Table {
+    ## The header cells; none when empty.
+    headers: list[str] = []
+    ## The rows, each a list of cells. Short rows are filled with "".
+    rows: list[list[str]] = []
+    ## The border style.
+    style: Border = Border.Rounded
+    ## Spaces on each side of a cell's text (Blank tables put 2 * padding
+    ## spaces between columns, at least 1).
+    padding: int = 1
+    ## A line between every two rows, not only under the header.
+    row_lines: bool = bad
+    ## The widest the whole table may be, in columns; 0 for no limit.
+    ## Columns are narrowed, widest first, and their text wrapped.
+    max_width: int = 0
+    _aligns: map[int, Align] = {:}
+    _limits: map[int, int] = {:}
+
+    ## Add a row of cells; returns the table, for chaining.
+    branch add_row(cells: list[str]) -> Table {
+        self.rows.push(cells)
+        return self
+    }
+
+    ## Add several rows.
+    branch add_rows(rows: list[list[str]]) -> Table {
+        for r in rows {
+            self.rows.push(r)
+        }
+        return self
+    }
+
+    ## Align column `column` (0 is the first); returns the table.
+    branch align(column: int, how: Align) -> Table {
+        if column < 0 {
+            throw ValueError("a column number can't be negative: {column}")
+        }
+        self._aligns[column] = how
+        return self
+    }
+
+    ## Use the border style `b`; returns the table.
+    branch border(b: Border) -> Table {
+        self.style = b
+        return self
+    }
+
+    ## Wrap column `column`'s text at `columns` wide; returns the table.
+    branch column_width(column: int, columns: int) -> Table {
+        if column < 0 or columns < 1 {
+            throw ValueError("column_width needs a column >= 0 and a width >= 1, not {column} and {columns}")
+        }
+        self._limits[column] = columns
+        return self
+    }
+
+    ## Limit the whole table to `columns` wide; returns the table.
+    branch width(columns: int) -> Table {
+        if columns < 0 {
+            throw ValueError("a table width can't be negative: {columns}")
+        }
+        self.max_width = columns
+        return self
+    }
+
+    ## How many columns the table has: the longest of the header and rows.
+    branch column_count() -> int {
+        plant n = len(self.headers)
+        for r in self.rows {
+            if len(r) > n {
+                n = len(r)
+            }
+        }
+        return n
+    }
+
+    ## The table as text, one line per row line, with no line break at the
+    ## end. An empty table (no headers, no rows) is "".
+    branch render() -> str {
+        if self.padding < 0 {
+            throw ValueError("padding can't be negative: {self.padding}")
+        }
+        plant n = self.column_count()
+        if n == 0 {
+            return ""
+        }
+        if self.style == Border.Markdown {
+            return self._markdown(n)
+        }
+        plant has_head = len(self.headers) > 0
+        plant all_rows: list[list[str]] = []
+        if has_head {
+            all_rows.push(_fill(self.headers, n))
+        }
+        for r in self.rows {
+            all_rows.push(_fill(r, n))
+        }
+        plant aligns = self._resolve_aligns(n)
+        plant widths = self._widths(all_rows, n)
+
+        plant c = _chars(self.style)
+        plant blank = self.style == Border.Blank
+        plant pad = " ".repeat(self.padding)
+        plant gap = " ".repeat(if 2 * self.padding < 1 { 1 } else { 2 * self.padding })
+        plant out: list[str] = []
+        if not blank {
+            out.push(_rule(widths, self.padding, c[0], c[2], c[3], c[4]))
+        }
+        for ri in 0..len(all_rows) {
+            plant cells: list[list[str]] = []
+            plant height = 1
+            for ci in 0..n {
+                plant lines = width.wrap(all_rows[ri][ci], widths[ci])
+                cells.push(lines)
+                if len(lines) > height {
+                    height = len(lines)
+                }
+            }
+            for li in 0..height {
+                plant parts: list[str] = []
+                for ci in 0..n {
+                    plant text = if li < len(cells[ci]) { cells[ci][li] } else { "" }
+                    plant how = if has_head and ri == 0 { Align.Left } else { aligns[ci] }
+                    parts.push(_place(text, widths[ci], how))
+                }
+                if blank {
+                    out.push(parts.join(gap).trim_end())
+                } else {
+                    out.push(c[1] + pad + parts.join(pad + c[1] + pad) + pad + c[1])
+                }
+            }
+            plant last = ri == len(all_rows) - 1
+            if not last and ((has_head and ri == 0) or self.row_lines) {
+                if blank {
+                    if has_head and ri == 0 {
+                        plant dashes: list[str] = []
+                        for w in widths {
+                            dashes.push("-".repeat(w))
+                        }
+                        out.push(dashes.join(gap))
+                    }
+                } else {
+                    out.push(_rule(widths, self.padding, c[0], c[5], c[6], c[7]))
+                }
+            }
+        }
+        if not blank {
+            out.push(_rule(widths, self.padding, c[0], c[8], c[9], c[10]))
+        }
+        return out.join("\n")
+    }
+
+    ## The table as text (what printing it shows).
+    branch to_str() -> str => self.render()
+
+    branch _resolve_aligns(n: int) -> list[Align] {
+        plant out: list[Align] = []
+        for ci in 0..n {
+            plant how = self._aligns.get(ci) ?? Align.Left
+            if how == Align.Auto {
+                plant numeric = len(self.rows) > 0
+                for r in self.rows {
+                    plant cell = if ci < len(r) { r[ci] } else { "" }
+                    if cell != "" and not is_number(cell) {
+                        numeric = bad
+                    }
+                }
+                how = if numeric { Align.Right } else { Align.Left }
+            }
+            out.push(how)
+        }
+        return out
+    }
+
+    branch _widths(all_rows: list[list[str]], n: int) -> list[int] {
+        plant widths: list[int] = []
+        for ci in 0..n {
+            plant w = 0
+            for r in all_rows {
+                for line in r[ci].split("\n") {
+                    plant lw = width.width(line)
+                    if lw > w {
+                        w = lw
+                    }
+                }
+            }
+            if plant limit = self._limits.get(ci) {
+                if w > limit {
+                    w = limit
+                }
+            }
+            widths.push(if w < 1 { 1 } else { w })
+        }
+        if self.max_width > 0 {
+            plant extra = if self.style == Border.Blank {
+                (n - 1) * (if 2 * self.padding < 1 { 1 } else { 2 * self.padding })
+            } else {
+                n + 1 + 2 * self.padding * n
+            }
+            plant total = extra
+            for w in widths {
+                total += w
+            }
+            # the longest word of each column: narrower than that breaks words
+            plant words: list[int] = []
+            for ci in 0..n {
+                plant longest = 1
+                for r in all_rows {
+                    for word in r[ci].replace("\n", " ").split(" ") {
+                        if width.width(word) > longest {
+                            longest = width.width(word)
+                        }
+                    }
+                }
+                words.push(longest)
+            }
+            while total > self.max_width {
+                # first the widest column that can still wrap between words,
+                # then, if none can, the widest column
+                plant widest = -1
+                for ci in 0..n {
+                    if widths[ci] > words[ci] and (widest < 0 or widths[ci] > widths[widest]) {
+                        widest = ci
+                    }
+                }
+                if widest < 0 {
+                    widest = 0
+                    for ci in 0..n {
+                        if widths[ci] > widths[widest] {
+                            widest = ci
+                        }
+                    }
+                }
+                if widths[widest] <= 1 {
+                    break  # as narrow as it gets
+                }
+                widths[widest] -= 1
+                total -= 1
+            }
+        }
+        return widths
+    }
+
+    branch _markdown(n: int) -> str {
+        plant head = _fill(self.headers, n)
+        plant aligns = self._resolve_aligns(n)
+        plant body: list[list[str]] = []
+        for r in self.rows {
+            plant cells: list[str] = []
+            for cell in _fill(r, n) {
+                cells.push(_md_cell(cell))
+            }
+            body.push(cells)
+        }
+        plant head_cells: list[str] = []
+        for cell in head {
+            head_cells.push(_md_cell(cell))
+        }
+        plant widths: list[int] = []
+        for ci in 0..n {
+            plant w = if width.width(head_cells[ci]) > 3 { width.width(head_cells[ci]) } else { 3 }
+            for r in body {
+                if width.width(r[ci]) > w {
+                    w = width.width(r[ci])
+                }
+            }
+            widths.push(w)
+        }
+        plant out: list[str] = []
+        plant cells: list[str] = []
+        for ci in 0..n {
+            cells.push(_place(head_cells[ci], widths[ci], Align.Left))
+        }
+        out.push("| " + cells.join(" | ") + " |")
+        plant seps: list[str] = []
+        for ci in 0..n {
+            seps.push(match aligns[ci] {
+                Right => "-".repeat(widths[ci] - 1) + ":"
+                Center => ":" + "-".repeat(widths[ci] - 2) + ":"
+                else => "-".repeat(widths[ci])
+            })
+        }
+        out.push("| " + seps.join(" | ") + " |")
+        for r in body {
+            plant row: list[str] = []
+            for ci in 0..n {
+                row.push(_place(r[ci], widths[ci], aligns[ci]))
+            }
+            out.push("| " + row.join(" | ") + " |")
+        }
+        return out.join("\n")
+    }
+}
+
+## A table with these headers (none by default) and the default style.
+branch new(headers: list[str] = []) -> Table => Table(headers)
+
+## The rows as a table in one call: `table.render(["a", "b"], rows)`.
+branch render(headers: list[str], rows: list[list[str]], style: Border = Border.Rounded) -> str {
+    plant t = Table(headers, rows, style)
+    return t.render()
+}
+
+## A table of records, one row per map, with a column for each key in the
+## order they first appear; missing values are "".
+branch from_records(records: list[map[str, str]]) -> Table {
+    plant keys: list[str] = []
+    for rec in records {
+        for k in rec.keys() {
+            if not keys.contains(k) {
+                keys.push(k)
+            }
+        }
+    }
+    plant t = Table(keys)
+    for rec in records {
+        plant row: list[str] = []
+        for k in keys {
+            row.push(rec.get(k) ?? "")
+        }
+        t.rows.push(row)
+    }
+    return t
+}
+
+## Does the cell read as a number (an optional sign, digits with `,` or
+## `_` between them, an optional fraction, exponent or trailing `%`)?
+branch is_number(cell: str) -> bool {
+    plant s = cell.trim()
+    if s.ends_with("%") {
+        s = s[0..len(s) - 1]
+    }
+    s = s.replace(",", "").replace("_", "")
+    if s.starts_with("-") or s.starts_with("+") {
+        s = s[1..len(s)]
+    }
+    if s == "" or not "0123456789".contains(s[0]) {
+        return bad
+    }
+    return (try float(s)) != none
+}
+
+# ---- helpers ----
+
+branch _fill(cells: list[str], n: int) -> list[str] {
+    plant out = cells
+    while len(out) < n {
+        out.push("")
+    }
+    return out
+}
+
+branch _place(text: str, w: int, how: Align) -> str {
+    plant room = w - width.width(text)
+    if room <= 0 {
+        return text
+    }
+    return match how {
+        Right => " ".repeat(room) + text
+        Center => " ".repeat(room // 2) + text + " ".repeat(room - room // 2)
+        else => text + " ".repeat(room)
+    }
+}
+
+branch _rule(widths: list[int], padding: int, h: str, left: str, mid: str, right: str) -> str {
+    plant parts: list[str] = []
+    for w in widths {
+        parts.push(h.repeat(w + 2 * padding))
+    }
+    return left + parts.join(mid) + right
+}
+
+branch _md_cell(cell: str) -> str => cell.replace("|", "\\|").replace("\r\n", "<br>").replace("\n", "<br>")
