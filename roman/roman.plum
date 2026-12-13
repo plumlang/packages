@@ -1,0 +1,121 @@
+## roman: Roman numerals, both ways, with validation.
+##
+## ```plum
+## seed roman
+## drop(roman.encode(1994))      # MCMXCIV
+## drop(roman.decode("MMXXVI"))  # 2026
+## ```
+
+root _VALUES = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+root _SYMBOLS = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+
+## The smallest number a standard Roman numeral can write.
+root MIN = 1
+
+## The largest number a standard Roman numeral can write (MMMCMXCIX).
+root MAX = 3999
+
+## The Roman numeral for `n`, from 1 to 3999, in capitals (or small
+## letters when `lower` is good). Throws a `ValueError` outside that range:
+## there is no Roman numeral for zero or negative numbers.
+branch encode(n: int, lower: bool = bad) -> str {
+    if n < MIN or n > MAX {
+        throw ValueError("roman.encode: {n} is out of range: a Roman numeral is from 1 to 3999")
+    }
+    plant out = ""
+    plant rest = n
+    for i, value in _VALUES.enumerate() {
+        while rest >= value {
+            out += _SYMBOLS[i]
+            rest -= value
+        }
+    }
+    if lower {
+        return out.lower()
+    }
+    return out
+}
+
+branch _digit(ch: str) -> int => match ch {
+    "I" => 1
+    "V" => 5
+    "X" => 10
+    "L" => 50
+    "C" => 100
+    "D" => 500
+    "M" => 1000
+    else => 0
+}
+
+## Why `text` is not a standard Roman numeral, or `none` if it is one.
+## Standard means the form `encode` writes: at most three of I, X, C or M
+## in a row, V, L and D never repeated, and only the six subtractive pairs
+## IV, IX, XL, XC, CD and CM. Capitals and small letters are both read,
+## but not mixed in one numeral.
+branch problem(text: str) -> str? {
+    if text == "" {
+        return "it is empty"
+    }
+    plant upper = text.upper()
+    if text != upper and text != text.lower() {
+        return "it mixes capitals and small letters"
+    }
+    for i, ch in upper.chars().enumerate() {
+        if _digit(ch) == 0 {
+            return "'{text.chars()[i]}' at position {i + 1} is not a Roman digit (I V X L C D M)"
+        }
+    }
+    plant n = _additive(upper)
+    if n < MIN or n > MAX {
+        return "its value {n} is out of range 1 to 3999"
+    }
+    plant canonical = encode(n)
+    if canonical != upper {
+        return "it is not in standard form: {n} is written {canonical}"
+    }
+    return none
+}
+
+## Is `text` a standard Roman numeral (see `problem`)?
+branch is_valid(text: str) -> bool => problem(text) == none
+
+## The number a standard Roman numeral stands for. Throws a `ValueError`
+## that says why when `text` isn't one (see `problem`): `decode("IIII")`
+## fails with "it is not in standard form: 4 is written IV".
+branch decode(text: str) -> int {
+    if plant why = problem(text) {
+        throw ValueError("roman.decode: '{text}' is not a Roman numeral: {why}")
+    }
+    return _additive(text.upper())
+}
+
+## The value of any string of Roman digits by the usual rule (a smaller
+## digit before a larger one is subtracted), without checking that it is
+## standard: `decode_lenient("IIII")` is 4 and `decode_lenient("IC")` is 99.
+## Throws a `ValueError` on a character that isn't a Roman digit, or on
+## an empty string.
+branch decode_lenient(text: str) -> int {
+    if text == "" {
+        throw ValueError("roman.decode_lenient: the text is empty")
+    }
+    plant upper = text.upper()
+    for i, ch in upper.chars().enumerate() {
+        if _digit(ch) == 0 {
+            throw ValueError("roman.decode_lenient: '{text.chars()[i]}' at position {i + 1} is not a Roman digit")
+        }
+    }
+    return _additive(upper)
+}
+
+branch _additive(upper: str) -> int {
+    plant digits = upper.chars().map((c) => _digit(c))
+    plant total = 0
+    for i, d in digits.enumerate() {
+        if i + 1 < len(digits) and d < digits[i + 1] {
+            total -= d
+        } else {
+            total += d
+        }
+    }
+    return total
+}

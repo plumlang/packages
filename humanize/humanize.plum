@@ -1,0 +1,358 @@
+## humanize: numbers, sizes and times as people read them.
+##
+## ```plum
+## seed humanize
+## drop(humanize.bytes(1_234_567))              # 1.2 MB
+## drop(humanize.number(1234567))               # 1,234,567
+## drop(humanize.duration(3725.0))              # 1 hour and 2 minutes
+## drop(humanize.relative(100.0, now: 280.0))   # 3 minutes ago
+## ```
+
+seed math
+
+root _SI_UNITS = ["B", "kB", "MB", "GB", "TB", "PB", "EB"]
+root _IEC_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+
+# --- helpers ------------------------------------------------------------
+
+branch _abs(x: float) -> float => if x < 0.0 { -x } else { x }
+
+## `x` with exactly `decimals` digits after the point, rounded half away
+## from zero: `fixed(2.0, 2)` is "2.00", `fixed(-0.125, 2)` is "-0.13".
+## `decimals` must be from 0 to 15.
+branch fixed(x: float, decimals: int = 1) -> str {
+    if decimals < 0 or decimals > 15 {
+        throw ValueError("humanize.fixed: decimals {decimals} must be from 0 to 15")
+    }
+    if not math.is_finite(x) {
+        return str(x)
+    }
+    plant scale = 10 ** decimals
+    plant scaled = math.round(_abs(x) * scale)
+    if scaled >= 9.0e18 {
+        return str(x)
+    }
+    plant whole = int(scaled)
+    plant text = str(whole // scale)
+    if decimals > 0 {
+        text += "." + str(whole % scale).pad_start(decimals, "0")
+    }
+    if x < 0.0 and whole != 0 {
+        return "-" + text
+    }
+    return text
+}
+
+branch _plural(n: int, unit: str) -> str {
+    if n == 1 or n == -1 {
+        return "{n} {unit}"
+    }
+    return "{n} {unit}s"
+}
+
+# --- numbers ------------------------------------------------------------
+
+## The integer with its digits in groups of three: `number(1234567)` is
+## "1,234,567", `number(-1000, separator: ".")` is "-1.000".
+branch number(n: int, separator: str = ",") -> str {
+    plant digits = str(n)
+    plant sign = ""
+    if digits.starts_with("-") {
+        sign = "-"
+        digits = digits[1..len(digits)]
+    }
+    plant out = ""
+    plant count = len(digits)
+    for i, ch in digits.chars().enumerate() {
+        if i > 0 and (count - i) % 3 == 0 {
+            out += separator
+        }
+        out += ch
+    }
+    return sign + out
+}
+
+## A float with grouped thousands and `decimals` digits after the point:
+## `decimal(1234.5678, 2)` is "1,234.57"; `point` is what goes between the
+## whole part and the fraction.
+branch decimal(x: float, decimals: int = 2, separator: str = ",", point: str = ".") -> str {
+    plant text = fixed(x, decimals)
+    if not math.is_finite(x) {
+        return text
+    }
+    plant sign = ""
+    if text.starts_with("-") {
+        sign = "-"
+        text = text[1..len(text)]
+    }
+    plant whole = text
+    plant fraction = ""
+    if plant dot = text.find(".") {
+        whole = text[0..dot]
+        fraction = point + text[dot + 1..len(text)]
+    }
+    plant grouped = whole
+    if plant n = try int(whole) {
+        grouped = number(n, separator: separator)
+    }
+    return sign + grouped + fraction
+}
+
+## A large number in a short form with a suffix: `compact(1234)` is "1.2K",
+## `compact(5_600_000)` is "5.6M"; then B (billions), T, Q (quadrillions)
+## and Qi (quintillions). Numbers below 1000 are written as they are.
+branch compact(n: int, decimals: int = 1) -> str {
+    return _scaled(n, ["", "K", "M", "B", "T", "Q", "Qi"], "", decimals)
+}
+
+## A large number in words: `words(1_200_000)` is "1.2 million",
+## `words(3_000_000_000)` is "3.0 billion". Numbers below a million are
+## written with `number` ("999,999").
+branch words(n: int, decimals: int = 1) -> str {
+    if n > -1_000_000 and n < 1_000_000 {
+        return number(n)
+    }
+    return _scaled(n, ["", "thousand", "million", "billion", "trillion", "quadrillion", "quintillion"], " ", decimals)
+}
+
+branch _scaled(n: int, names: list[str], gap: str, decimals: int) -> str {
+    plant a = _abs(float(n))
+    if a < 1000.0 {
+        return str(n)
+    }
+    plant i = 0
+    while a >= 1000.0 and i < len(names) - 1 {
+        a /= 1000.0
+        i += 1
+    }
+    plant text = fixed(a, decimals)
+    if float(text) >= 1000.0 and i < len(names) - 1 {
+        i += 1
+        text = fixed(a / 1000.0, decimals)
+    }
+    plant sign = if n < 0 { "-" } else { "" }
+    return "{sign}{text}{gap}{names[i]}"
+}
+
+## A fraction as a percentage: `percent(0.4567)` is "46%",
+## `percent(0.4567, decimals: 1)` is "45.7%".
+branch percent(fraction: float, decimals: int = 0) -> str => fixed(fraction * 100.0, decimals) + "%"
+
+## The number with its ordinal suffix: `ordinal(1)` is "1st",
+## `ordinal(12)` is "12th", `ordinal(23)` is "23rd".
+branch ordinal(n: int) -> str {
+    plant a = if n < 0 { -n } else { n }
+    plant suffix = "th"
+    if a % 100 < 11 or a % 100 > 13 {
+        if a % 10 == 1 {
+            suffix = "st"
+        } else if a % 10 == 2 {
+            suffix = "nd"
+        } else if a % 10 == 3 {
+            suffix = "rd"
+        }
+    }
+    return "{n}{suffix}"
+}
+
+## Items as an English list: `join(["a", "b", "c"])` is "a, b and c";
+## with `oxford: good` it is "a, b, and c". `word` may be "or".
+branch join(items: list[str], word: str = "and", oxford: bool = bad) -> str {
+    plant n = len(items)
+    if n == 0 {
+        return ""
+    }
+    if n == 1 {
+        return items[0]
+    }
+    if n == 2 {
+        return "{items[0]} {word} {items[1]}"
+    }
+    plant head = items[0..n - 1].join(", ")
+    plant comma = if oxford { "," } else { "" }
+    return "{head}{comma} {word} {items[n - 1]}"
+}
+
+# --- sizes --------------------------------------------------------------
+
+## A size in bytes for people: in SI units of 1000 by default
+## (`bytes(1_234_567)` is "1.2 MB"), or in IEC units of 1024 with
+## `binary: good` (`bytes(1_048_576, binary: good)` is "1.0 MiB").
+## Sizes below one unit are whole bytes: "999 B".
+branch bytes(n: int, binary: bool = bad, decimals: int = 1) -> str {
+    plant base = if binary { 1024.0 } else { 1000.0 }
+    plant units = if binary { _IEC_UNITS } else { _SI_UNITS }
+    plant a = _abs(float(n))
+    if a < base {
+        return "{n} B"
+    }
+    plant i = 0
+    while a >= base and i < len(units) - 1 {
+        a /= base
+        i += 1
+    }
+    plant text = fixed(a, decimals)
+    if float(text) >= base and i < len(units) - 1 {
+        i += 1
+        text = fixed(a / base, decimals)
+    }
+    plant sign = if n < 0 { "-" } else { "" }
+    return "{sign}{text} {units[i]}"
+}
+
+branch _unit_size(unit: str) -> int? {
+    plant u = unit.lower()
+    if u == "" or u == "b" or u == "byte" or u == "bytes" {
+        return 1
+    }
+    plant powers = ["k", "m", "g", "t", "p", "e"]
+    for i, p in powers.enumerate() {
+        if u == p or u == p + "b" {
+            return 1000 ** (i + 1)
+        }
+        if u == p + "ib" or u == p + "i" {
+            return 1024 ** (i + 1)
+        }
+    }
+    return none
+}
+
+## A size written for people back to bytes: "1.5 MB", "1.5MB", "10 KiB",
+## "2g" and "512" all work (units in either case; k, M, G, T, P, E are
+## powers of 1000 and Ki, Mi, Gi... powers of 1024). The result is rounded
+## to whole bytes. Throws a `ValueError` on anything else, or a negative
+## size.
+branch parse_bytes(text: str) -> int {
+    plant t = text.trim()
+    plant cut = 0
+    for i, ch in t.chars().enumerate() {
+        if ch.is_digit() or ch == "." {
+            cut = i + 1
+        } else {
+            break
+        }
+    }
+    plant digits = t[0..cut]
+    plant unit = t[cut..len(t)].trim()
+    if digits == "" or digits == "." or digits.count(".") > 1 {
+        throw ValueError("humanize.parse_bytes: '{text}' doesn't start with a number")
+    }
+    plant size = _unit_size(unit)
+    if size == none {
+        throw ValueError("humanize.parse_bytes: '{unit}' in '{text}' is not a size unit (B, kB, MB, KiB, MiB, ...)")
+    }
+    plant value = float(digits) * (size ?? 1)
+    if value >= 9.2e18 {
+        throw ValueError("humanize.parse_bytes: '{text}' is too large for an int")
+    }
+    return int(math.round(value))
+}
+
+# --- times ----------------------------------------------------------------
+
+root _MINUTE = 60
+root _HOUR = 3600
+root _DAY = 86400
+root _WEEK = 604800
+root _MONTH = 2592000
+root _YEAR = 31536000
+
+## A length of time in words, its largest `parts` units (years of 365
+## days, days, hours, minutes, seconds): `duration(3725.0)` is "1 hour and
+## 2 minutes", `duration(3725.0, parts: 3)` is "1 hour, 2 minutes and 5
+## seconds". The units counted are the largest one and those just below
+## it, so `duration(3605.0)` is "1 hour" (the 5 seconds are below the
+## minutes). Less than a second is in milliseconds ("250 milliseconds").
+## A negative length is written as its size.
+branch duration(seconds: float, parts: int = 2) -> str {
+    if parts < 1 {
+        throw ValueError("humanize.duration: parts {parts} must be at least 1")
+    }
+    plant a = _abs(seconds)
+    if a < 1.0 {
+        plant ms = int(math.round(a * 1000.0))
+        if ms == 0 {
+            return "0 seconds"
+        }
+        if ms < 1000 {
+            return _plural(ms, "millisecond")
+        }
+    }
+    plant rest = int(math.floor(a))
+    plant names = ["year", "day", "hour", "minute", "second"]
+    plant sizes = [_YEAR, _DAY, _HOUR, _MINUTE, 1]
+    plant out: list[str] = []
+    plant first = -1
+    for i, size in sizes.enumerate() {
+        plant count = rest // size
+        rest -= count * size
+        if count > 0 and first < 0 {
+            first = i
+        }
+        if count > 0 and i - first < parts {
+            out.push(_plural(count, names[i]))
+        }
+    }
+    return join(out)
+}
+
+## A length of time in short units: `short_duration(3725.0)` is
+## "1h 2m 5s", `short_duration(90061.0)` is "1d 1h 1m 1s",
+## `short_duration(0.25)` is "250ms". Zero parts in between are left out.
+branch short_duration(seconds: float) -> str {
+    plant a = _abs(seconds)
+    plant sign = if seconds < 0.0 { "-" } else { "" }
+    if a < 1.0 {
+        return "{sign}{int(math.round(a * 1000.0))}ms"
+    }
+    plant rest = int(math.floor(a))
+    plant names = ["d", "h", "m", "s"]
+    plant sizes = [_DAY, _HOUR, _MINUTE, 1]
+    plant out: list[str] = []
+    for i, size in sizes.enumerate() {
+        plant count = rest // size
+        rest -= count * size
+        if count > 0 {
+            out.push("{count}{names[i]}")
+        }
+    }
+    return sign + out.join(" ")
+}
+
+## When `t` was or will be, from the point of view of `now` (both in
+## seconds, as `time.now()` gives): "just now" within 10 seconds, then
+## "45 seconds ago", "3 minutes ago", "2 hours ago", "yesterday",
+## "4 days ago", "2 weeks ago", "5 months ago" (of 30 days), "1 year ago"
+## (of 365 days), or "in 3 minutes", "tomorrow" and so on for the future.
+## Each count is rounded down.
+branch relative(t: float, now: float) -> str {
+    plant diff = now - t
+    plant future = diff < 0.0
+    plant a = int(math.floor(_abs(diff)))
+    if a < 10 {
+        return "just now"
+    }
+    if a >= _DAY and a < 2 * _DAY {
+        return if future { "tomorrow" } else { "yesterday" }
+    }
+    plant phrase = ""
+    if a < _MINUTE {
+        phrase = _plural(a, "second")
+    } else if a < _HOUR {
+        phrase = _plural(a // _MINUTE, "minute")
+    } else if a < _DAY {
+        phrase = _plural(a // _HOUR, "hour")
+    } else if a < _WEEK {
+        phrase = _plural(a // _DAY, "day")
+    } else if a < _MONTH {
+        phrase = _plural(a // _WEEK, "week")
+    } else if a < _YEAR {
+        phrase = _plural(a // _MONTH, "month")
+    } else {
+        phrase = _plural(a // _YEAR, "year")
+    }
+    if future {
+        return "in {phrase}"
+    }
+    return "{phrase} ago"
+}

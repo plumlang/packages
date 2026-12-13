@@ -14,6 +14,10 @@ plum add slugify
 
 | Package | What it does |
 |---|---|
+| [fuzzy](fuzzy/) | Fuzzy string matching: Levenshtein and Damerau (OSA) distances, Jaro and Jaro-Winkler similarity, and ranked fuzzy search with did-you-mean suggestions. |
+| [humanize](humanize/) | Numbers, sizes and times for people: 1.2 MB, 1,234,567, 5.6M, 1 hour and 2 minutes, 3 minutes ago, 21st, and parsing sizes like 10 KiB back to bytes. |
+| [inflect](inflect/) | English inflection: plurals and singulars of nouns, a/an, ordinals (21st, twenty-first), numbers in words, and camelCase, snake_case, kebab-case and Title Case conversions. |
+| [roman](roman/) | Roman numerals: encode and decode 1 to 3999, with validation that says what is wrong. |
 | [slugify](slugify/) | Text to URL slugs: lowercase ASCII words joined by `-`, accents folded. |
 
 Each one is listed at `https://plum.elixpo.com/packages/NAME/` once

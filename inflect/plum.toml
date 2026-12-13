@@ -1,0 +1,10 @@
+[package]
+name = "inflect"
+version = "1.0.0"
+entry = "inflect.plum"
+description = "English inflection: plurals and singulars of nouns, a/an, ordinals (21st, twenty-first), numbers in words, and camelCase, snake_case, kebab-case and Title Case conversions"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["inflection", "plural", "ordinal", "case", "snake-case", "camel-case", "english", "text"]
+plum = ">=2.3"

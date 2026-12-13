@@ -1,0 +1,545 @@
+## inflect: English words that change with number and case.
+##
+## Plurals and singulars of nouns, "a" or "an", ordinals ("21st",
+## "twenty-first"), numbers in words, and conversions between camelCase,
+## PascalCase, snake_case, kebab-case and Title Case.
+##
+## ```plum
+## seed inflect
+## drop(inflect.plural("child"))           # children
+## drop(inflect.quantity(3, "box"))        # 3 boxes
+## drop(inflect.snake_case("HTTPServer"))  # http_server
+## ```
+
+# --- nouns ------------------------------------------------------------
+
+# singular -> plural for words the suffix rules get wrong
+root _IRREGULAR: map[str, str] = {
+    "person": "people",
+    "man": "men",
+    "woman": "women",
+    "child": "children",
+    "tooth": "teeth",
+    "foot": "feet",
+    "goose": "geese",
+    "mouse": "mice",
+    "louse": "lice",
+    "ox": "oxen",
+    "die": "dice",
+    "penny": "pence",
+    "quiz": "quizzes",
+    "knife": "knives",
+    "wife": "wives",
+    "life": "lives",
+    "leaf": "leaves",
+    "half": "halves",
+    "wolf": "wolves",
+    "shelf": "shelves",
+    "calf": "calves",
+    "loaf": "loaves",
+    "thief": "thieves",
+    "elf": "elves",
+    "self": "selves",
+    "scarf": "scarves",
+    "hoof": "hooves",
+    "wharf": "wharves",
+    "hero": "heroes",
+    "potato": "potatoes",
+    "tomato": "tomatoes",
+    "echo": "echoes",
+    "veto": "vetoes",
+    "torpedo": "torpedoes",
+    "embargo": "embargoes",
+    "volcano": "volcanoes",
+    "mosquito": "mosquitoes",
+    "domino": "dominoes",
+    "cactus": "cacti",
+    "fungus": "fungi",
+    "nucleus": "nuclei",
+    "radius": "radii",
+    "stimulus": "stimuli",
+    "alumnus": "alumni",
+    "focus": "foci",
+    "syllabus": "syllabi",
+    "octopus": "octopuses",
+    "bus": "buses",
+    "virus": "viruses",
+    "bonus": "bonuses",
+    "campus": "campuses",
+    "census": "censuses",
+    "chorus": "choruses",
+    "circus": "circuses",
+    "status": "statuses",
+    "corpus": "corpora",
+    "genus": "genera",
+    "axis": "axes",
+    "gas": "gases",
+    "lens": "lenses",
+    "atlas": "atlases",
+    "canvas": "canvases",
+    "alias": "aliases",
+    "bias": "biases",
+    "iris": "irises",
+    "crisis": "crises",
+    "diagnosis": "diagnoses",
+    "prognosis": "prognoses",
+    "synopsis": "synopses",
+    "oasis": "oases",
+    "ellipsis": "ellipses",
+    "emphasis": "emphases",
+    "criterion": "criteria",
+    "phenomenon": "phenomena",
+    "datum": "data",
+    "medium": "media",
+    "bacterium": "bacteria",
+    "curriculum": "curricula",
+    "memorandum": "memoranda",
+    "stratum": "strata",
+    "matrix": "matrices",
+    "index": "indices",
+    "vertex": "vertices",
+    "appendix": "appendices",
+    "movie": "movies",
+    "cookie": "cookies",
+    "zombie": "zombies",
+    "rookie": "rookies",
+    "pie": "pies",
+    "tie": "ties",
+    "lie": "lies",
+    "calorie": "calories",
+    "prairie": "prairies",
+    "shoe": "shoes",
+    "toe": "toes",
+    "foe": "foes",
+    "hoe": "hoes",
+    "canoe": "canoes",
+    "oboe": "oboes",
+    "house": "houses",
+    "cause": "causes",
+    "use": "uses",
+    "fuse": "fuses",
+    "excuse": "excuses",
+    "blouse": "blouses",
+    "spouse": "spouses",
+    "abuse": "abuses",
+    "muse": "muses",
+    "pulse": "pulses",
+    "goodbye": "goodbyes",
+    "human": "humans",
+    "german": "germans",
+    "talisman": "talismans",
+}
+
+# words that are the same in the singular and the plural
+root _UNCOUNTABLE = set([
+    "sheep",
+    "fish",
+    "deer",
+    "moose",
+    "swine",
+    "bison",
+    "salmon",
+    "trout",
+    "aircraft",
+    "series",
+    "species",
+    "means",
+    "news",
+    "information",
+    "rice",
+    "equipment",
+    "money",
+    "furniture",
+    "advice",
+    "luggage",
+    "music",
+    "software",
+    "hardware",
+    "knowledge",
+    "police",
+    "jeans",
+    "scissors",
+    "trousers",
+    "pants",
+    "chaos",
+    "physics",
+    "mathematics",
+    "economics",
+    "athletics",
+    "metadata",
+    "feedback",
+    "staff",
+    "traffic",
+    "homework",
+    "offspring",
+    "headquarters",
+])
+
+branch _reverse_irregular() -> map[str, str] {
+    plant back: map[str, str] = {:}
+    for one, many in _IRREGULAR {
+        back[many] = one
+    }
+    return back
+}
+
+root _IRREGULAR_PLURALS = _reverse_irregular()
+
+root _VOWELS = "aeiou"
+
+## The plural of an English noun: `plural("city")` is "cities",
+## `plural("child")` is "children", `plural("sheep")` is "sheep". A capital
+## first letter or an all-capitals word is kept. In a phrase of several
+## words, only the last changes ("ice cream" gives "ice creams").
+branch plural(word: str) -> str {
+    return _on_last_word(word, (w) => _plural_word(w))
+}
+
+## The singular of an English noun: `singular("cities")` is "city",
+## `singular("children")` is "child". A word that is already singular is
+## given back unchanged. Case is kept as in `plural`.
+branch singular(word: str) -> str {
+    return _on_last_word(word, (w) => _singular_word(w))
+}
+
+## Is `word` an uncountable noun ("sheep", "information"), the same in the
+## singular and the plural?
+branch is_uncountable(word: str) -> bool => word.trim().lower() in _UNCOUNTABLE
+
+## `word` as it goes with `count`: singular when `count` is 1 or -1,
+## plural otherwise (`pluralize("file", 0)` is "files").
+branch pluralize(word: str, count: int) -> str {
+    if count == 1 or count == -1 {
+        return word
+    }
+    return plural(word)
+}
+
+## The count and the word that goes with it: `quantity(1, "file")` is
+## "1 file", `quantity(3, "box")` is "3 boxes".
+branch quantity(count: int, word: str) -> str => "{count} {pluralize(word, count)}"
+
+branch _on_last_word(text: str, change: (str) -> str) -> str {
+    plant parts = text.split(" ")
+    plant last = parts[len(parts) - 1]
+    if last == "" {
+        return text
+    }
+    parts[len(parts) - 1] = _keep_case(last, change(last.lower()))
+    return parts.join(" ")
+}
+
+branch _keep_case(original: str, changed: str) -> str {
+    if len(original) > 1 and original == original.upper() and original != original.lower() {
+        return changed.upper()
+    }
+    plant first = original[0]
+    if first != first.lower() {
+        return capitalize(changed)
+    }
+    return changed
+}
+
+branch _is_consonant(ch: str) -> bool => ch.is_alpha() and not _VOWELS.contains(ch)
+
+branch _plural_word(w: str) -> str {
+    if w in _UNCOUNTABLE {
+        return w
+    }
+    if plant many = _IRREGULAR.get(w) {
+        return many
+    }
+    if w in _IRREGULAR_PLURALS {
+        return w
+    }
+    # already a plural: "cats" stays "cats"
+    plant one = _singular_word(w)
+    if one != w and _plural_rules(one) == w {
+        return w
+    }
+    return _plural_rules(w)
+}
+
+branch _plural_rules(w: str) -> str {
+    plant n = len(w)
+    if w.ends_with("sis") {
+        return w[0..n - 2] + "es"
+    }
+    if w.ends_with("man") and n > 3 {
+        return w[0..n - 3] + "men"
+    }
+    for end in ["ss", "sh", "ch", "x", "z", "s"] {
+        if w.ends_with(end) {
+            return w + "es"
+        }
+    }
+    if n > 1 and w.ends_with("y") and _is_consonant(w[n - 2]) {
+        return w[0..n - 1] + "ies"
+    }
+    return w + "s"
+}
+
+branch _singular_word(w: str) -> str {
+    if w in _UNCOUNTABLE {
+        return w
+    }
+    if plant one = _IRREGULAR_PLURALS.get(w) {
+        return one
+    }
+    if w in _IRREGULAR {
+        return w
+    }
+    plant n = len(w)
+    if w.ends_with("men") and n > 3 {
+        return w[0..n - 3] + "man"
+    }
+    if w.ends_with("ies") and n > 4 {
+        return w[0..n - 3] + "y"
+    }
+    if w.ends_with("yses") or w.ends_with("eses") {
+        return w[0..n - 2] + "is"
+    }
+    for end in ["sses", "shes", "ches", "xes", "zzes", "tzes"] {
+        if w.ends_with(end) {
+            return w[0..n - 2]
+        }
+    }
+    if w.ends_with("oes") and n > 4 {
+        return w[0..n - 2]
+    }
+    for end in ["ss", "us", "is"] {
+        if w.ends_with(end) {
+            return w
+        }
+    }
+    if w.ends_with("s") and n > 1 {
+        return w[0..n - 1]
+    }
+    return w
+}
+
+## "a" or "an" for the word that follows: "an" before a vowel sound
+## ("an apple", "an hour", "an FBI agent"), "a" before a consonant sound
+## ("a user", "a one-off", "a European").
+branch article(word: str) -> str {
+    plant w = word.trim()
+    if w == "" {
+        return "a"
+    }
+    plant lower = w.lower()
+    for prefix in ["hour", "honest", "honor", "honour", "heir"] {
+        if lower.starts_with(prefix) {
+            return "an"
+        }
+    }
+    for prefix in ["uni", "use", "usu", "uti", "ufo", "eu", "ewe", "one", "once", "ure", "uk"] {
+        if lower.starts_with(prefix) {
+            return "a"
+        }
+    }
+    plant first = lower[0]
+    # an initialism said letter by letter: "an FBI agent", "a UFO"
+    plant head = w.split(" ")[0].split("-")[0]
+    if len(head) > 1 and head == head.upper() and head != head.lower() {
+        if "aefhilmnorsx".contains(first) {
+            return "an"
+        }
+        return "a"
+    }
+    if _VOWELS.contains(first) {
+        return "an"
+    }
+    return "a"
+}
+
+## The word with its article: `with_article("apple")` is "an apple".
+branch with_article(word: str) -> str => "{article(word)} {word}"
+
+# --- numbers ----------------------------------------------------------
+
+## The suffix of an ordinal number: "st", "nd", "rd" or "th"
+## (`ordinal_suffix(11)` is "th", `ordinal_suffix(22)` is "nd").
+branch ordinal_suffix(n: int) -> str {
+    plant a = if n < 0 { -n } else { n }
+    plant tens = a % 100
+    if tens >= 11 and tens <= 13 {
+        return "th"
+    }
+    plant ones = a % 10
+    if ones == 1 {
+        return "st"
+    }
+    if ones == 2 {
+        return "nd"
+    }
+    if ones == 3 {
+        return "rd"
+    }
+    return "th"
+}
+
+## The number with its ordinal suffix: `ordinal(21)` is "21st".
+branch ordinal(n: int) -> str => "{n}{ordinal_suffix(n)}"
+
+root _ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+root _TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+root _SCALES = ["", "thousand", "million", "billion", "trillion", "quadrillion", "quintillion"]
+
+branch _below_thousand(n: int) -> str {
+    plant parts: list[str] = []
+    if n >= 100 {
+        parts.push("{_ONES[n // 100]} hundred")
+    }
+    plant rest = n % 100
+    if rest > 0 {
+        if rest < 20 {
+            parts.push(_ONES[rest])
+        } else if rest % 10 == 0 {
+            parts.push(_TENS[rest // 10])
+        } else {
+            parts.push("{_TENS[rest // 10]}-{_ONES[rest % 10]}")
+        }
+    }
+    return parts.join(" ")
+}
+
+## The number in English words, without "and": `number_to_words(1234)` is
+## "one thousand two hundred thirty-four", `number_to_words(-5)` is
+## "minus five". Every int works, up to the quintillions.
+branch number_to_words(n: int) -> str {
+    if n == 0 {
+        return "zero"
+    }
+    plant groups: list[int] = []
+    plant negative = n < 0
+    # peel groups of three digits off without negating (MIN_INT has no positive)
+    plant rest = n
+    while rest != 0 {
+        plant g = rest % 1000
+        if negative and g != 0 {
+            g = 1000 - g
+            rest = rest // 1000 + 1
+        } else {
+            rest = rest // 1000
+        }
+        groups.push(g)
+    }
+    plant parts: list[str] = []
+    plant i = len(groups) - 1
+    while i >= 0 {
+        if groups[i] > 0 {
+            plant words = _below_thousand(groups[i])
+            if i > 0 {
+                words += " " + _SCALES[i]
+            }
+            parts.push(words)
+        }
+        i -= 1
+    }
+    plant text = parts.join(" ")
+    if negative {
+        return "minus " + text
+    }
+    return text
+}
+
+## The ordinal number in words: `ordinal_words(1)` is "first",
+## `ordinal_words(42)` is "forty-second", `ordinal_words(100)` is
+## "one hundredth".
+branch ordinal_words(n: int) -> str {
+    plant words = number_to_words(n)
+    plant cut = 0
+    for i, ch in words.chars().enumerate() {
+        if ch == " " or ch == "-" {
+            cut = i + 1
+        }
+    }
+    plant head = words[0..cut]
+    plant last = words[cut..len(words)]
+    plant special: map[str, str] = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth", "twelve": "twelfth"}
+    if plant word = special.get(last) {
+        return head + word
+    }
+    if last.ends_with("y") {
+        return head + last[0..len(last) - 1] + "ieth"
+    }
+    return head + last + "th"
+}
+
+# --- case -------------------------------------------------------------
+
+branch _is_up(ch: str) -> bool => ch != ch.lower()
+
+branch _is_low(ch: str) -> bool => ch != ch.upper()
+
+## The words in an identifier or phrase, as they were written: split at
+## spaces, punctuation, `_` and `-`, and where case changes
+## (`words("parseHTTPResponse2")` is ["parse", "HTTP", "Response2"]).
+## Digits stay with the word before them.
+branch words(text: str) -> list[str] {
+    plant out: list[str] = []
+    plant chars = text.chars()
+    plant cur = ""
+    for i, ch in chars.enumerate() {
+        plant ascii = ch.byte_len() == 1
+        if ascii and not ch.is_alpha() and not ch.is_digit() {
+            if cur != "" {
+                out.push(cur)
+            }
+            cur = ""
+            continue
+        }
+        if cur != "" and _is_up(ch) {
+            plant prev = chars[i - 1]
+            plant next_low = i + 1 < len(chars) and _is_low(chars[i + 1])
+            if _is_low(prev) or prev.is_digit() or (_is_up(prev) and next_low) {
+                out.push(cur)
+                cur = ""
+            }
+        }
+        cur += ch
+    }
+    if cur != "" {
+        out.push(cur)
+    }
+    return out
+}
+
+## The text with its first character a capital and the rest small:
+## `capitalize("hELLO")` is "Hello".
+branch capitalize(text: str) -> str {
+    if text == "" {
+        return ""
+    }
+    return text[0].upper() + text[1..len(text)].lower()
+}
+
+## camelCase: `camel_case("user id")` is "userId", `camel_case("HTTPServer")`
+## is "httpServer".
+branch camel_case(text: str) -> str {
+    plant out = ""
+    for i, w in words(text).enumerate() {
+        out += if i == 0 { w.lower() } else { capitalize(w) }
+    }
+    return out
+}
+
+## PascalCase: `pascal_case("user_id")` is "UserId".
+branch pascal_case(text: str) -> str => words(text).map((w) => capitalize(w)).join("")
+
+## snake_case: `snake_case("userId")` is "user_id".
+branch snake_case(text: str) -> str => words(text).map((w) => w.lower()).join("_")
+
+## kebab-case: `kebab_case("UserId")` is "user-id".
+branch kebab_case(text: str) -> str => words(text).map((w) => w.lower()).join("-")
+
+## CONSTANT_CASE: `constant_case("userId")` is "USER_ID".
+branch constant_case(text: str) -> str => words(text).map((w) => w.upper()).join("_")
+
+## Title Case, every word capitalized and separated by a space:
+## `title_case("the_user-id")` is "The User Id".
+branch title_case(text: str) -> str => words(text).map((w) => capitalize(w)).join(" ")
+
+## Sentence case, the first word capitalized and the rest small:
+## `sentence_case("userAccountId")` is "User account id".
+branch sentence_case(text: str) -> str => capitalize(words(text).join(" "))

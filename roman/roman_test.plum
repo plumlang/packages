@@ -1,0 +1,86 @@
+seed test
+seed ./roman
+
+branch test_encode_known_values() {
+    plant cases: map[int, str] = {1: "I", 3: "III", 4: "IV", 9: "IX", 14: "XIV", 40: "XL", 90: "XC", 400: "CD", 444: "CDXLIV", 900: "CM", 1666: "MDCLXVI", 1994: "MCMXCIV", 2024: "MMXXIV", 3999: "MMMCMXCIX"}
+    for n, want in cases {
+        plant got = roman.encode(n)
+        assert(got == want, "encode({n}) is {got}, want {want}")
+    }
+}
+
+branch test_encode_lower() {
+    assert(roman.encode(2026, lower: good) == "mmxxvi")
+}
+
+branch test_encode_out_of_range() {
+    for n in [0, -1, 4000, 1_000_000] {
+        plant e = test.throws(() => {
+            roman.encode(n)
+        })
+        assert(e is ValueError, "encode({n}) threw {type_of(e)}")
+        assert(e.message.contains("out of range"), e.message)
+    }
+}
+
+branch test_round_trip_every_number() {
+    for n in 1..=3999 {
+        plant text = roman.encode(n)
+        assert(roman.decode(text) == n, "{n} -> {text} -> {roman.decode(text)}")
+        assert(roman.is_valid(text), text)
+    }
+}
+
+branch test_decode_lowercase() {
+    assert(roman.decode("mcmxciv") == 1994)
+}
+
+branch test_decode_rejects_non_standard() {
+    plant bad_forms = ["IIII", "VV", "IC", "IL", "XM", "MMMM", "VX", "IIV", "LC", "DM", "XXXX", "CCCC"]
+    for text in bad_forms {
+        assert(not roman.is_valid(text), "{text} should not be valid")
+        plant e = test.throws(() => {
+            roman.decode(text)
+        })
+        assert(e is ValueError, "{text}: {type_of(e)}")
+    }
+}
+
+branch test_problem_messages() {
+    assert(roman.problem("") == "it is empty")
+    assert(roman.problem("XIV") == none)
+    plant mixed = roman.problem("Xiv") ?? ""
+    assert(mixed.contains("mixes"), mixed)
+    plant digit = roman.problem("XIZ") ?? ""
+    assert(digit.contains("'Z' at position 3"), digit)
+    plant form = roman.problem("IIII") ?? ""
+    assert(form == "it is not in standard form: 4 is written IV", form)
+    plant big = roman.problem("MMMM") ?? ""
+    assert(big.contains("out of range"), big)
+}
+
+branch test_decode_error_message() {
+    plant e = test.throws(() => {
+        roman.decode("ABC")
+    })
+    assert(e.message.contains("'A' at position 1"), e.message)
+}
+
+branch test_decode_lenient() {
+    assert(roman.decode_lenient("IIII") == 4)
+    assert(roman.decode_lenient("IC") == 99)
+    assert(roman.decode_lenient("MMMMM") == 5000)
+    assert(roman.decode_lenient("xiv") == 14)
+    plant e = test.throws(() => {
+        roman.decode_lenient("X Y")
+    })
+    assert(e is ValueError)
+    plant empty = test.throws(() => {
+        roman.decode_lenient("")
+    })
+    assert(empty is ValueError)
+}
+
+branch test_bounds() {
+    assert(roman.MIN == 1 and roman.MAX == 3999)
+}
