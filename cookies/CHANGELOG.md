@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 - unreleased (waiting for Plumlang 2.4.0)
+## 1.1.0 - 2026-12-13
 
 - Needs Plumlang 2.4 (`plum = ">=2.4"`). `set` adds each cookie as a
   `Set-Cookie` header of its own with `net.http`'s new `res.add_header`.
