@@ -1,0 +1,264 @@
+## http-retry: an HTTP client that tries again.
+##
+## A `Client` wraps `net.http`'s client: requests that fail on the way
+## (the server can't be reached, the connection breaks, a time limit runs
+## out) or answer with a status worth retrying (429, 503, ...) are sent
+## again after a growing, jittered delay, honouring `Retry-After`. Only
+## idempotent requests are retried unless you say otherwise. JSON helpers
+## send and read JSON and turn error statuses into a `StatusError`.
+##
+##     seed http_retry
+##     plant api = http_retry.Client(base_url: "https://api.example.com", retries: 4)
+##     plant user = api.get_json("/users/7")
+
+seed net.http
+seed json
+seed math
+seed time
+seed ./dates
+
+## A JSON helper got a response whose status isn't 2xx.
+tree StatusError : Error {
+    ## The response's status.
+    status: int
+    ## The response's body.
+    body: str
+    ## The URL that was asked for.
+    url: str
+}
+
+## One failed try, as `on_retry` sees it before the next.
+tree Attempt {
+    ## Which try failed: 1 for the first.
+    number: int
+    ## Its status, or 0 if it failed without a response.
+    status: int
+    ## Its error's message, or "" if it got a response.
+    error: str
+    ## How long the client waits before the next try, in seconds.
+    delay: float
+    ## The method and URL.
+    method: str
+    ## The URL.
+    url: str
+
+    ## Prints as `GET http://x/: try 1 failed (503), next in 0.25 s`.
+    branch to_str() -> str {
+        plant why = if self.status > 0 { str(self.status) } else { self.error }
+        return "{self.method} {self.url}: try {self.number} failed ({why}), next in {self.delay:.2} s"
+    }
+}
+
+branch _sleep(seconds: float) {
+    time.sleep(seconds)
+}
+
+branch _no_report(a: Attempt) {}
+
+## Methods that are safe to send twice (RFC 9110 9.2.2).
+root IDEMPOTENT = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"]
+
+## May a request be retried? Idempotent methods may; others only with an
+## `Idempotency-Key` header, which asks the server to apply them once.
+branch is_idempotent(method: str, headers: map[str, str] = {:}) -> bool {
+    if IDEMPOTENT.contains(method.upper()) {
+        return good
+    }
+    for name, value in headers {
+        if name.lower() == "idempotency-key" and value != "" {
+            return good
+        }
+    }
+    return bad
+}
+
+## The delay before try `attempt + 1` (attempt counts from 1): `base`
+## doubled for each try before, at most `max`. With `jitter`, a random
+## part of it from half to all ("equal jitter"), so many clients don't
+## retry in step.
+branch backoff(attempt: int, base: float, max: float, jitter: bool = good) -> float {
+    plant d = base
+    plant i = 1
+    while i < attempt and d < max {
+        d *= 2.0
+        i += 1
+    }
+    d = math.min(d, max)
+    if jitter {
+        return d / 2.0 + math.random() * d / 2.0
+    }
+    return d
+}
+
+## A `Retry-After` header's wait in seconds: whole seconds (`120`) or an
+## HTTP date, counted from `now`. none if it is neither; never below 0.
+branch parse_retry_after(value: str, now: float = time.now()) -> float? {
+    plant v = value.trim()
+    if v != "" and v.is_digit() {
+        plant n = try int(v)
+        if plant secs = n {
+            return float(secs)
+        }
+        return none
+    }
+    if plant at = dates.parse(v) {
+        return math.max(0.0, at - now)
+    }
+    return none
+}
+
+## A client that retries.
+tree Client {
+    ## Put before every path that isn't a whole URL: `"https://api.example.com/v1"`.
+    base_url: str = ""
+    ## Headers sent with every request (a request's own win).
+    headers: map[str, str] = {:}
+    ## How many times to try again after the first try.
+    retries: int = 3
+    ## The first delay, in seconds; it doubles each try.
+    base_delay: float = 0.25
+    ## The longest delay between tries, in seconds.
+    max_delay: float = 8.0
+    ## Wait as long as `Retry-After` says, up to this; longer means give up.
+    max_retry_after: float = 60.0
+    ## Seconds each try may take (connecting, sending, waiting, reading).
+    timeout: float = 10.0
+    ## Randomise delays (see `backoff`).
+    jitter: bool = good
+    ## Statuses that are tried again.
+    retry_statuses: list[int] = [408, 425, 429, 500, 502, 503, 504]
+    ## Retry `POST` and `PATCH` too, without an `Idempotency-Key`.
+    retry_all_methods: bool = bad
+    ## Check HTTPS certificates (see `net.http`).
+    verify: bool = good
+    ## Trust the CAs in this PEM file instead of the system's.
+    ca_file: str = ""
+    ## How to wait; `time.sleep` unless a test gives its own.
+    sleep: (float) -> none = _sleep
+    ## Called before each retry, to log it.
+    on_retry: (Attempt) -> none = _no_report
+
+    ## The whole URL for a path: `base_url` + `path`, unless `path` is
+    ## already a whole `http://` or `https://` URL.
+    branch url_for(path: str) -> str {
+        if path.starts_with("http://") or path.starts_with("https://") or self.base_url == "" {
+            return path
+        }
+        plant base = if self.base_url.ends_with("/") { self.base_url[0..len(self.base_url) - 1] } else { self.base_url }
+        if path == "" {
+            return base
+        }
+        return if path.starts_with("/") or path.starts_with("?") { base + path } else { base + "/" + path }
+    }
+
+    ## Send a request, trying again as the settings say. The response is
+    ## returned whatever its status, once it isn't one to retry or the
+    ## tries run out. A `NetError` from the last try is thrown; a
+    ## `ValueError` (a bad URL) is thrown at once.
+    branch request(method: str, path: str, body: str = "", headers: map[str, str] = {:}) -> http.Response {
+        plant m = method.upper()
+        plant target = self.url_for(path)
+        plant all: map[str, str] = {:}
+        for name, value in self.headers {
+            all[name.lower()] = value
+        }
+        for name, value in headers {
+            all[name.lower()] = value
+        }
+        plant may_retry = self.retry_all_methods or is_idempotent(m, all)
+        plant attempt = 1
+        while good {
+            plant res: http.Response? = none
+            plant failure: Error? = none
+            try {
+                res = http.request(m, target, body, all, self.timeout, self.verify, self.ca_file)
+            } catch e: NetError {
+                failure = e
+            }
+            plant status = res?.status ?? 0
+            plant retryable = failure != none or self.retry_statuses.contains(status)
+            if not retryable or not may_retry or attempt > self.retries {
+                if plant f = failure {
+                    throw f
+                }
+                return res ?? http.Response(0, "", {:})
+            }
+            plant delay = backoff(attempt, self.base_delay, self.max_delay, self.jitter)
+            if plant r = res {
+                if plant ra = r.header("retry-after") {
+                    if plant wait = parse_retry_after(ra) {
+                        if wait > self.max_retry_after {
+                            return r  # longer than we are willing to wait
+                        }
+                        delay = math.max(delay, wait)
+                    }
+                }
+            }
+            plant message = failure?.message ?? ""
+            self.on_retry(Attempt(attempt, status, message, delay, m, target))
+            self.sleep(delay)
+            attempt += 1
+        }
+    }
+
+    ## A `GET` request.
+    branch get(path: str, headers: map[str, str] = {:}) -> http.Response => self.request("GET", path, "", headers)
+    ## A `HEAD` request.
+    branch head(path: str, headers: map[str, str] = {:}) -> http.Response => self.request("HEAD", path, "", headers)
+    ## A `DELETE` request.
+    branch delete(path: str, headers: map[str, str] = {:}) -> http.Response => self.request("DELETE", path, "", headers)
+
+    ## A `POST` request with a body (retried only with an `Idempotency-Key`
+    ## header or `retry_all_methods`).
+    branch post(path: str, body: str, content_type: str = "text/plain; charset=utf-8", headers: map[str, str] = {:}) -> http.Response {
+        return self.request("POST", path, body, _with_type(headers, content_type))
+    }
+    ## A `PUT` request with a body.
+    branch put(path: str, body: str, content_type: str = "text/plain; charset=utf-8", headers: map[str, str] = {:}) -> http.Response {
+        return self.request("PUT", path, body, _with_type(headers, content_type))
+    }
+    ## A `PATCH` request with a body (retried like `post`).
+    branch patch(path: str, body: str, content_type: str = "text/plain; charset=utf-8", headers: map[str, str] = {:}) -> http.Response {
+        return self.request("PATCH", path, body, _with_type(headers, content_type))
+    }
+
+    ## Send JSON (unless `method` is GET, HEAD or DELETE and `value` is
+    ## null) and read JSON back. A status that isn't 2xx is a
+    ## `StatusError`; a body that isn't JSON a `ParseError`; an empty body
+    ## (`204`) is null.
+    branch json_request(method: str, path: str, value: Json = none, headers: map[str, str] = {:}) -> Json {
+        plant h = headers
+        h["accept"] = "application/json"
+        plant body = ""
+        if not value.is_null() or not ["GET", "HEAD", "DELETE"].contains(method.upper()) {
+            body = json.stringify(value)
+            h["content-type"] = "application/json"
+        }
+        plant res = self.request(method, path, body, h)
+        if not res.ok() {
+            plant snippet = if len(res.body) > 200 { res.body[0..200] + "..." } else { res.body }
+            throw StatusError("{method.upper()} {self.url_for(path)}: {res}: {snippet}", res.status, res.body, self.url_for(path))
+        }
+        if res.body.trim() == "" {
+            return none
+        }
+        return json.parse(res.body)
+    }
+
+    ## `GET` and read JSON.
+    branch get_json(path: str, headers: map[str, str] = {:}) -> Json => self.json_request("GET", path, none, headers)
+    ## `POST` JSON and read JSON.
+    branch post_json(path: str, value: Json, headers: map[str, str] = {:}) -> Json => self.json_request("POST", path, value, headers)
+    ## `PUT` JSON and read JSON.
+    branch put_json(path: str, value: Json, headers: map[str, str] = {:}) -> Json => self.json_request("PUT", path, value, headers)
+    ## `PATCH` JSON and read JSON.
+    branch patch_json(path: str, value: Json, headers: map[str, str] = {:}) -> Json => self.json_request("PATCH", path, value, headers)
+    ## `DELETE` and read JSON (null for an empty answer).
+    branch delete_json(path: str, headers: map[str, str] = {:}) -> Json => self.json_request("DELETE", path, none, headers)
+}
+
+branch _with_type(headers: map[str, str], content_type: str) -> map[str, str] {
+    plant out = headers
+    out["content-type"] = content_type
+    return out
+}

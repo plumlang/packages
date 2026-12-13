@@ -1,0 +1,260 @@
+## rate-limit: token-bucket rate limiting, per key, with middleware for
+## `net.http`.
+##
+## Each key (a client's address, an API key, a user) has a bucket of
+## `burst` tokens that refills at `rate` tokens a second. A request takes a
+## token; with none left it is refused, and told how long to wait.
+##
+##     seed net.http
+##     seed rate_limit
+##     plant app = http.server()
+##     app.use(rate_limit.middleware(rate_limit.per_minute(60, burst: 10)))
+
+seed net.http
+seed math
+seed time
+
+## What `take` decided.
+tree Decision {
+    ## May the request go ahead?
+    allowed: bool
+    ## The bucket's size: the most requests at once.
+    limit: int
+    ## Whole tokens left after this request.
+    remaining: int
+    ## Seconds until this request would be allowed; 0 when it is.
+    retry_after: float
+    ## Seconds until the bucket is full again.
+    reset_after: float
+
+    ## Prints as `allowed (4 left)` or `refused (retry in 1.5 s)`.
+    branch to_str() -> str {
+        if self.allowed {
+            return "allowed ({self.remaining} left)"
+        }
+        return "refused (retry in {self.retry_after:.1} s)"
+    }
+}
+
+tree _Bucket {
+    tokens: float
+    updated: float
+}
+
+branch _clock() -> float => time.clock()
+
+## Buckets of tokens, one per key.
+tree Limiter {
+    ## Tokens added to each bucket per second.
+    rate: float
+    ## The size of each bucket: how many requests may come at once.
+    burst: int
+    ## The clock, in seconds; `time.clock()` unless a test gives its own.
+    clock: () -> float = _clock
+    ## Keep at most this many keys; the least recently added full or old
+    ## buckets are dropped first.
+    max_keys: int = 100000
+    _buckets: map[str, _Bucket] = {:}
+
+    branch _check(cost: int) {
+        if self.rate <= 0.0 or math.is_nan(self.rate) {
+            throw ValueError("rate-limit: rate must be above 0, not {self.rate}")
+        }
+        if self.burst < 1 {
+            throw ValueError("rate-limit: burst must be at least 1, not {self.burst}")
+        }
+        if cost < 0 or cost > self.burst {
+            throw ValueError("rate-limit: a cost of {cost} can never fit in a bucket of {self.burst}")
+        }
+    }
+
+    # The bucket of `key`, refilled up to now.
+    branch _fill(key: str, now: float) -> _Bucket {
+        if plant b = self._buckets.get(key) {
+            plant elapsed = math.max(0.0, now - b.updated)
+            b.tokens = math.min(float(self.burst), b.tokens + elapsed * self.rate)
+            b.updated = now
+            return b
+        }
+        if len(self._buckets) >= self.max_keys {
+            self._make_room(now)
+        }
+        plant fresh = _Bucket(float(self.burst), now)
+        self._buckets[key] = fresh
+        return fresh
+    }
+
+    branch _decide(b: _Bucket, cost: int, allowed: bool) -> Decision {
+        plant need = float(cost) - b.tokens
+        plant retry = if allowed or need <= 0.0 { 0.0 } else { need / self.rate }
+        return Decision(allowed, self.burst, math.floor(b.tokens + 1e-9), retry, (float(self.burst) - b.tokens) / self.rate)
+    }
+
+    ## Take `cost` tokens from `key`'s bucket if it has them. Throws a
+    ## `ValueError` for a rate or burst that can't work, or a cost above
+    ## `burst`.
+    branch take(key: str, cost: int = 1) -> Decision {
+        self._check(cost)
+        plant b = self._fill(key, self.clock())
+        if b.tokens + 1e-9 >= float(cost) {
+            b.tokens = math.max(0.0, b.tokens - float(cost))
+            return self._decide(b, cost, good)
+        }
+        return self._decide(b, cost, bad)
+    }
+
+    ## What `take` would decide, without taking anything.
+    branch peek(key: str, cost: int = 1) -> Decision {
+        self._check(cost)
+        plant b = self._fill(key, self.clock())
+        return self._decide(b, cost, b.tokens + 1e-9 >= float(cost))
+    }
+
+    ## Give `key` a full bucket again.
+    branch reset(key: str) {
+        self._buckets.remove(key)
+    }
+
+    ## Forget every key.
+    branch clear() {
+        self._buckets.clear()
+    }
+
+    ## How many keys have a bucket.
+    branch size() -> int => len(self._buckets)
+
+    ## Drop the buckets that are full again: they are the same as new ones.
+    branch prune() {
+        plant now = self.clock()
+        plant full: list[str] = []
+        for key, b in self._buckets {
+            if b.tokens + (now - b.updated) * self.rate >= float(self.burst) {
+                full.push(key)
+            }
+        }
+        for key in full {
+            self._buckets.remove(key)
+        }
+    }
+
+    branch _make_room(now: float) {
+        self.prune()
+        if len(self._buckets) < self.max_keys {
+            return
+        }
+        # Still too many: drop the oldest keys (maps keep the order keys came in).
+        plant extra = len(self._buckets) - self.max_keys + 1
+        plant drop_keys: list[str] = []
+        for key in self._buckets.keys() {
+            if len(drop_keys) >= extra {
+                break
+            }
+            drop_keys.push(key)
+        }
+        for key in drop_keys {
+            self._buckets.remove(key)
+        }
+    }
+}
+
+## A limiter allowing `count` requests a second, `burst` at once (by default `count`).
+branch per_second(count: int, burst: int = 0) -> Limiter {
+    return Limiter(float(count), if burst > 0 { burst } else { count })
+}
+
+## A limiter allowing `count` requests a minute, `burst` at once (by default `count`).
+branch per_minute(count: int, burst: int = 0) -> Limiter {
+    return Limiter(float(count) / 60.0, if burst > 0 { burst } else { count })
+}
+
+## A limiter allowing `count` requests an hour, `burst` at once (by default `count`).
+branch per_hour(count: int, burst: int = 0) -> Limiter {
+    return Limiter(float(count) / 3600.0, if burst > 0 { burst } else { count })
+}
+
+# ------------------------------------------------------------------
+# Middleware
+# ------------------------------------------------------------------
+
+## The client's address without its port: `"203.0.113.7:51234"` gives
+## `"203.0.113.7"`, `"[::1]:8080"` gives `"::1"`.
+branch client_address(req: http.Request) -> str {
+    plant remote = req.remote
+    if remote.starts_with("[") {
+        if plant end = remote.find("]") {
+            return remote[1..end]
+        }
+    }
+    if remote.count(":") == 1 {
+        return remote[0..(remote.find(":") ?? len(remote))]
+    }
+    return remote
+}
+
+## The first address in `X-Forwarded-For`, else `client_address`. Use it
+## only behind a proxy you trust to set that header: anyone else can
+## write any address in it.
+branch forwarded_address(req: http.Request) -> str {
+    if plant forwarded = req.header("x-forwarded-for") {
+        plant first = forwarded.split(",")[0].trim()
+        if first != "" {
+            return first
+        }
+    }
+    return client_address(req)
+}
+
+## The `RateLimit-*` headers (IETF draft) for a decision, and
+## `Retry-After` when it was refused. Seconds are rounded up.
+branch headers_for(d: Decision) -> map[str, str] {
+    plant out: map[str, str] = {
+        "ratelimit-limit": str(d.limit),
+        "ratelimit-remaining": str(d.remaining),
+        "ratelimit-reset": str(math.ceil(d.reset_after)),
+    }
+    if not d.allowed {
+        out["retry-after"] = str(math.max(1, math.ceil(d.retry_after)))
+    }
+    return out
+}
+
+## The default answer to a refused request: `429 Too Many Requests`.
+branch too_many(req: http.Request, d: Decision) -> http.Response {
+    return http.text("Too many requests: try again in {math.max(1, math.ceil(d.retry_after))} s\n", status: 429)
+}
+
+branch _one(req: http.Request) -> int => 1
+branch _never(req: http.Request) -> bool => bad
+
+## How the middleware limits requests.
+tree Options {
+    ## The bucket a request counts against; the client's address by default.
+    key: (http.Request) -> str = client_address
+    ## How many tokens a request takes; 1 by default.
+    cost: (http.Request) -> int = _one
+    ## Requests that aren't limited at all (health checks, say).
+    skip: (http.Request) -> bool = _never
+    ## The response to a refused request; `too_many` by default.
+    refuse: (http.Request, Decision) -> http.Response = too_many
+    ## Add the `RateLimit-*` headers to every response.
+    headers: bool = good
+}
+
+## Middleware for `app.use` that limits requests with `limiter`.
+branch middleware(limiter: Limiter, options: Options = Options()) -> (http.Request, (http.Request) -> http.Response) -> http.Response {
+    return (req: http.Request, next: (http.Request) -> http.Response) => {
+        if options.skip(req) {
+            return next(req)
+        }
+        plant d = limiter.take(options.key(req), cost: options.cost(req))
+        plant res = if d.allowed { next(req) } else { options.refuse(req, d) }
+        if options.headers or not d.allowed {
+            for name, value in headers_for(d) {
+                if options.headers or name == "retry-after" {
+                    res.headers[name] = value
+                }
+            }
+        }
+        return res
+    }
+}

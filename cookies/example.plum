@@ -1,0 +1,19 @@
+## A small server that remembers a visitor's theme in a signed cookie.
+## Run it with `plum run .`, then open http://localhost:8080/?theme=dark.
+
+seed net.http
+seed ./cookies
+
+root SECRET = "change me: a long random secret"
+
+plant app = http.server()
+app.get("/", (req) => {
+    plant theme = cookies.unsign(cookies.get(req, "theme") ?? "", SECRET) ?? "light"
+    plant chosen = req.query.get("theme") ?? theme
+    plant res = http.text("Your theme is {chosen}.\n")
+    if chosen != theme {
+        cookies.set(res, cookies.Cookie("theme", cookies.sign(chosen, SECRET), max_age: 30 * 86400, path: "/", http_only: good, same_site: "Lax"))
+    }
+    return res
+})
+app.listen(8080)

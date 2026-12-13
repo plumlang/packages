@@ -1,0 +1,10 @@
+## An API that lets each client make 60 requests a minute, 10 at once.
+## Run it with `plum run .`, then call http://localhost:8080/ quickly.
+
+seed net.http
+seed ./rate_limit
+
+plant app = http.server()
+app.use(rate_limit.middleware(rate_limit.per_minute(60, burst: 10)))
+app.get("/", (req) => http.text("Hello!\n"))
+app.listen(8080)
