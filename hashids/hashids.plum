@@ -1,0 +1,321 @@
+## hashids: short, unique, non-sequential ids from integers, and back.
+##
+## An implementation of the Hashids algorithm (hashids.org), giving the
+## same ids as the reference implementations (hashids.js, Python hashids
+## 1.3) for the same salt, minimum length and alphabet.
+##
+## ```plum
+## seed hashids
+## plant h = hashids.Hashids("this is my salt")
+## drop(h.encode([1, 2, 3]))       # laHquq
+## drop(h.decode("laHquq"))        # [1, 2, 3]
+## ```
+##
+## Hashids hide nothing: they are an encoding, not encryption. Anyone who
+## knows (or guesses) the salt can decode them.
+
+seed math
+seed utf8
+
+## The default alphabet: a to z, A to Z and 1 to 9, then 0 (62 characters).
+root ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+
+## The fewest distinct characters an alphabet may have.
+root MIN_ALPHABET_LENGTH = 16
+
+root _SEPARATORS = "cfhistuCFHISTU"
+
+# The reference "consistent shuffle": reorders `chars` by `salt`.
+branch _reorder(chars: list[str], salt: list[str]) -> list[str] {
+    if len(salt) == 0 {
+        return chars
+    }
+    plant out = chars
+    plant index = 0
+    plant sum = 0
+    plant i = len(out) - 1
+    while i > 0 {
+        plant code = utf8.code(salt[index])
+        sum += code
+        plant j = (code + index + sum) % i
+        plant tmp = out[i]
+        out[i] = out[j]
+        out[j] = tmp
+        index = (index + 1) % len(salt)
+        i -= 1
+    }
+    return out
+}
+
+branch _hash(number: int, alphabet: list[str]) -> list[str] {
+    plant digits: list[str] = []
+    plant n = number
+    plant size = len(alphabet)
+    while good {
+        digits.push(alphabet[n % size])
+        n = n // size
+        if n == 0 {
+            break
+        }
+    }
+    digits.reverse()
+    return digits
+}
+
+branch _ceil_div(a: int, b: float) -> int => math.ceil(a / b)
+
+# Split `text` at any of `splitters`, keeping empty parts, like the reference.
+branch _split(text: list[str], splitters: list[str]) -> list[list[str]] {
+    plant parts: list[list[str]] = []
+    plant part: list[str] = []
+    for ch in text {
+        if ch in splitters {
+            parts.push(part)
+            part = []
+        } else {
+            part.push(ch)
+        }
+    }
+    parts.push(part)
+    return parts
+}
+
+## An encoder with its salt, minimum length and alphabet. Make one with
+## `Hashids(salt, min_length, alphabet)`; every argument has a default.
+tree Hashids {
+    _salt: list[str] = []
+    _min_length: int = 0
+    _alphabet: list[str] = []
+    _separators: list[str] = []
+    _guards: list[str] = []
+
+    ## Set up an encoder. `salt` makes the ids your own; `min_length` pads
+    ## short ids to at least that many characters; `alphabet` is the
+    ## characters ids are made of (at least 16 distinct ones; repeats are
+    ## dropped). Throws a `ValueError` for a short alphabet or a negative
+    ## minimum length.
+    branch init(salt: str = "", min_length: int = 0, alphabet: str = ALPHABET) {
+        if min_length < 0 {
+            throw ValueError("hashids: min_length must not be negative, got {min_length}")
+        }
+        plant salt_chars = salt.chars()
+        plant seps: list[str] = []
+        for ch in _SEPARATORS.chars() {
+            if ch in alphabet {
+                seps.push(ch)
+            }
+        }
+        plant alpha: list[str] = []
+        plant seen = set(seps)
+        for ch in alphabet.chars() {
+            if not (ch in seen) {
+                seen.add(ch)
+                alpha.push(ch)
+            }
+        }
+        if len(alpha) + len(seps) < MIN_ALPHABET_LENGTH {
+            throw ValueError("hashids: the alphabet must have at least {MIN_ALPHABET_LENGTH} distinct characters, it has {len(alpha) + len(seps)}")
+        }
+        seps = _reorder(seps, salt_chars)
+        plant missing = _ceil_div(len(alpha), 3.5) - len(seps)
+        if missing > 0 {
+            for ch in alpha[0..missing] {
+                seps.push(ch)
+            }
+            alpha = alpha[missing..len(alpha)]
+        }
+        alpha = _reorder(alpha, salt_chars)
+        plant guard_count = _ceil_div(len(alpha), 12.0)
+        plant guards: list[str] = []
+        if len(alpha) < 3 {
+            guards = seps[0..guard_count]
+            seps = seps[guard_count..len(seps)]
+        } else {
+            guards = alpha[0..guard_count]
+            alpha = alpha[guard_count..len(alpha)]
+        }
+        self._salt = salt_chars
+        self._min_length = min_length
+        self._alphabet = alpha
+        self._separators = seps
+        self._guards = guards
+    }
+
+    ## The id of `numbers`, each 0 or more; `""` for an empty list. Throws a
+    ## `ValueError` for a negative number.
+    branch encode(numbers: list[int]) -> str {
+        if len(numbers) == 0 {
+            return ""
+        }
+        for n in numbers {
+            if n < 0 {
+                throw ValueError("hashids: can't encode the negative number {n}")
+            }
+        }
+        plant alphabet = self._alphabet
+        plant size = len(alphabet)
+        plant values_hash = 0
+        for i, n in numbers.enumerate() {
+            values_hash += n % (i + 100)
+        }
+        plant lottery = alphabet[values_hash % size]
+        plant out: list[str] = [lottery]
+        for i, n in numbers.enumerate() {
+            plant salt_source: list[str] = [lottery]
+            for ch in self._salt {
+                salt_source.push(ch)
+            }
+            for ch in alphabet {
+                salt_source.push(ch)
+            }
+            alphabet = _reorder(alphabet, salt_source[0..size])
+            plant last = _hash(n, alphabet)
+            for ch in last {
+                out.push(ch)
+            }
+            if i + 1 < len(numbers) {
+                plant v = n % (utf8.code(last[0]) + i)
+                out.push(self._separators[v % len(self._separators)])
+            }
+        }
+        if len(out) < self._min_length {
+            out = self._ensure_length(out, alphabet, values_hash)
+        }
+        return out.join("")
+    }
+
+    branch _ensure_length(encoded: list[str], alphabet: list[str], values_hash: int) -> list[str] {
+        plant guards = self._guards
+        plant out: list[str] = [guards[(values_hash + utf8.code(encoded[0])) % len(guards)]]
+        for ch in encoded {
+            out.push(ch)
+        }
+        if len(out) < self._min_length {
+            out.push(guards[(values_hash + utf8.code(out[2])) % len(guards)])
+        }
+        plant alpha = alphabet
+        plant half = len(alpha) // 2
+        while len(out) < self._min_length {
+            alpha = _reorder(alpha, alpha)
+            plant grown = alpha[half..len(alpha)]
+            for ch in out {
+                grown.push(ch)
+            }
+            for ch in alpha[0..half] {
+                grown.push(ch)
+            }
+            out = grown
+            plant excess = len(out) - self._min_length
+            if excess > 0 {
+                plant start = excess // 2
+                out = out[start..start + self._min_length]
+            }
+        }
+        return out
+    }
+
+    ## The numbers in `id`, or `[]` if it isn't an id this encoder makes
+    ## (wrong salt, alphabet or minimum length, or not a hashid at all).
+    branch decode(id: str) -> list[int] {
+        plant result: list[int] = []
+        if id == "" {
+            return result
+        }
+        plant parts = _split(id.chars(), self._guards)
+        plant body = if len(parts) >= 2 and len(parts) <= 3 { parts[1] } else { parts[0] }
+        if len(body) == 0 {
+            return result
+        }
+        plant lottery = body[0]
+        plant alphabet = self._alphabet
+        plant size = len(alphabet)
+        for part in _split(body[1..len(body)], self._separators) {
+            plant salt_source: list[str] = [lottery]
+            for ch in self._salt {
+                salt_source.push(ch)
+            }
+            for ch in alphabet {
+                salt_source.push(ch)
+            }
+            alphabet = _reorder(alphabet, salt_source[0..size])
+            plant n = 0
+            for ch in part {
+                plant pos = alphabet.index_of(ch) ?? -1
+                if pos < 0 {
+                    return []
+                }
+                if n > (math.MAX_INT - pos) // size {
+                    return []
+                }
+                n = n * size + pos
+            }
+            result.push(n)
+        }
+        if self.encode(result) != id {
+            return []
+        }
+        return result
+    }
+
+    ## The id of a single number, 0 or more.
+    branch encode_one(n: int) -> str => self.encode([n])
+
+    ## The one number in `id`, or `none` if it isn't an id of exactly one
+    ## number made by this encoder.
+    branch decode_one(id: str) -> int? {
+        plant numbers = self.decode(id)
+        if len(numbers) != 1 {
+            return none
+        }
+        return numbers[0]
+    }
+
+    ## The id of a hexadecimal string (such as a MongoDB ObjectId), as the
+    ## reference `encode_hex` makes it: each 12 hex digits, with a `1` put
+    ## in front, become one number. Throws a `ValueError` if `hex` is empty
+    ## or has a character that isn't a hex digit.
+    branch encode_hex(hex: str) -> str {
+        if hex == "" {
+            throw ValueError("hashids: encode_hex needs at least one hex digit")
+        }
+        plant digits = hex.chars()
+        plant numbers: list[int] = []
+        plant i = 0
+        while i < len(digits) {
+            plant end = math.min(i + 12, len(digits))
+            plant n = 1
+            for ch in digits[i..end] {
+                plant d = _hex_digit(ch)
+                if d < 0 {
+                    throw ValueError("hashids: '{ch}' in \"{hex}\" is not a hex digit")
+                }
+                n = n * 16 + d
+            }
+            numbers.push(n)
+            i = end
+        }
+        return self.encode(numbers)
+    }
+
+    ## The hexadecimal string (small letters) in an id made by
+    ## `encode_hex`, or `""` if it isn't one.
+    branch decode_hex(id: str) -> str {
+        plant out = ""
+        for n in self.decode(id) {
+            plant text = "{n:x}"
+            if len(text) < 2 or text[0] != "1" {
+                return ""
+            }
+            out += text[1..len(text)]
+        }
+        return out
+    }
+}
+
+branch _hex_digit(ch: str) -> int {
+    plant i = "0123456789abcdef".find(ch.lower()) ?? -1
+    if len(ch) != 1 {
+        return -1
+    }
+    return i
+}

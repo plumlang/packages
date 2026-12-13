@@ -1,0 +1,488 @@
+## money: exact amounts of money in minor units, with currencies.
+##
+## A `Money` is a whole number of a currency's minor units (cents for USD,
+## yen for JPY, fils for KWD) and the currency's ISO 4217 code. Adding,
+## subtracting, scaling and splitting never lose or invent a minor unit,
+## and formatting follows each currency's usual symbol and separators.
+##
+## ```plum
+## seed money
+## plant price = money.of("19.99", "USD")
+## drop((price * 3).format())                         # $59.97
+## drop(money.of("100", "EUR").split(3))               # [33.34 EUR, 33.33 EUR, 33.33 EUR]
+## ```
+
+seed math
+
+## How to round a result that falls between two minor units.
+kind Rounding {
+    ## to the nearest; a half goes to the even neighbour (banker's rounding)
+    HalfEven
+    ## to the nearest; a half goes away from zero
+    HalfUp
+    ## to the nearest; a half goes toward zero
+    HalfDown
+    ## toward zero (truncate)
+    Down
+    ## away from zero
+    Up
+    ## toward negative infinity
+    Floor
+    ## toward positive infinity
+    Ceiling
+}
+
+## Thrown when two amounts in different currencies are added, subtracted
+## or compared. `left` and `right` are the two codes.
+tree CurrencyMismatchError : ValueError {
+    left: str
+    right: str
+}
+
+## A currency: its ISO 4217 `code`, how many `digits` its minor unit has
+## (2 for cents, 0 for JPY, 3 for KWD), and how amounts are written:
+## the `symbol`, whether it goes before the number (`symbol_first`) and
+## with a space between (`space`), the `thousands` and `decimal`
+## separators, and `indian` grouping (1,23,45,678.00) instead of threes.
+tree Currency {
+    code: str
+    digits: int
+    symbol: str
+    symbol_first: bool = good
+    space: bool = bad
+    thousands: str = ","
+    decimal: str = "."
+    indian: bool = bad
+
+    branch to_str() -> str => self.code
+}
+
+branch _c(code: str, digits: int, symbol: str, first: bool, space: bool, thousands: str, decimal: str) -> Currency => Currency(code, digits, symbol, symbol_first: first, space: space, thousands: thousands, decimal: decimal)
+
+plant _table: map[str, Currency] = {:}
+
+branch _put(c: Currency) {
+    _table[c.code] = c
+}
+
+_put(_c("USD", 2, "$", good, bad, ",", "."))
+_put(_c("EUR", 2, "€", bad, good, ".", ","))
+_put(_c("GBP", 2, "£", good, bad, ",", "."))
+_put(_c("JPY", 0, "¥", good, bad, ",", "."))
+_put(_c("CNY", 2, "CN¥", good, bad, ",", "."))
+_put(_c("CHF", 2, "CHF", good, good, "'", "."))
+_put(_c("CAD", 2, "CA$", good, bad, ",", "."))
+_put(_c("AUD", 2, "A$", good, bad, ",", "."))
+_put(_c("NZD", 2, "NZ$", good, bad, ",", "."))
+_put(_c("HKD", 2, "HK$", good, bad, ",", "."))
+_put(_c("SGD", 2, "S$", good, bad, ",", "."))
+_put(_c("MXN", 2, "MX$", good, bad, ",", "."))
+_put(_c("BRL", 2, "R$", good, good, ".", ","))
+_put(_c("INR", 2, "₹", good, bad, ",", "."))
+_table["INR"].indian = good
+_put(_c("KRW", 0, "₩", good, bad, ",", "."))
+_put(_c("SEK", 2, "kr", bad, good, " ", ","))
+_put(_c("NOK", 2, "kr", bad, good, " ", ","))
+_put(_c("DKK", 2, "kr.", bad, good, ".", ","))
+_put(_c("ISK", 0, "kr", bad, good, ".", ","))
+_put(_c("PLN", 2, "zł", bad, good, " ", ","))
+_put(_c("CZK", 2, "Kč", bad, good, " ", ","))
+_put(_c("HUF", 2, "Ft", bad, good, " ", ","))
+_put(_c("RUB", 2, "₽", bad, good, " ", ","))
+_put(_c("TRY", 2, "₺", good, bad, ".", ","))
+_put(_c("ZAR", 2, "R", good, bad, ",", "."))
+_put(_c("ILS", 2, "₪", good, bad, ",", "."))
+_put(_c("AED", 2, "AED", good, good, ",", "."))
+_put(_c("SAR", 2, "SAR", good, good, ",", "."))
+_put(_c("THB", 2, "฿", good, bad, ",", "."))
+_put(_c("IDR", 2, "Rp", good, bad, ".", ","))
+_put(_c("VND", 0, "₫", bad, good, ".", ","))
+_put(_c("CLP", 0, "CLP$", good, bad, ".", ","))
+_put(_c("KWD", 3, "KWD", good, good, ",", "."))
+_put(_c("BHD", 3, "BHD", good, good, ",", "."))
+_put(_c("OMR", 3, "OMR", good, good, ",", "."))
+_put(_c("JOD", 3, "JOD", good, good, ",", "."))
+_put(_c("TND", 3, "TND", good, good, ",", "."))
+
+## The currency with ISO 4217 code `code` (either case). Throws a
+## `ValueError` for a code that isn't known; add your own with `define`.
+branch currency(code: str) -> Currency {
+    if plant c = _table.get(code.upper()) {
+        return c
+    }
+    throw ValueError("money: unknown currency '{code}'; known ones are listed by money.codes(), and money.define adds others")
+}
+
+## Is `code` (either case) a currency this module knows?
+branch is_known(code: str) -> bool => code.upper() in _table
+
+## The codes of every known currency, in the order they were defined.
+branch codes() -> list[str] => _table.keys()
+
+## Add a currency, or replace how a known one is written. Its code must
+## be three letters A to Z, and `digits` from 0 to 6.
+branch define(c: Currency) {
+    if len(c.code) != 3 or not c.code.is_alpha() or c.code.upper() != c.code {
+        throw ValueError("money.define: a currency code is three capital letters, got '{c.code}'")
+    }
+    if c.digits < 0 or c.digits > 6 {
+        throw ValueError("money.define: digits must be from 0 to 6, got {c.digits}")
+    }
+    _table[c.code] = c
+}
+
+branch _pow10(n: int) -> int {
+    plant p = 1
+    for _ in 0..n {
+        p *= 10
+    }
+    return p
+}
+
+# n / d rounded to an integer, d > 0.
+branch _div_round(n: int, d: int, rounding: Rounding) -> int {
+    plant q = n // d
+    plant r = n - q * d
+    if r == 0 {
+        return q
+    }
+    # q is the floor; the answer is q or q + 1.
+    plant twice = 2 * r
+    plant half = twice == d
+    plant above = twice > d
+    plant up = match rounding {
+        Floor => bad
+        Ceiling => good
+        Down => n < 0
+        Up => n > 0
+        HalfUp => above or (half and n > 0)
+        HalfDown => above or (half and n < 0)
+        HalfEven => above or (half and q % 2 != 0)
+    }
+    if up {
+        return q + 1
+    }
+    return q
+}
+
+# Exact decimal text (as str() writes floats or a person writes amounts)
+# as numerator and power of ten: "-12.5e-3" is -125 / 10^4.
+tree _Decimal {
+    digits: int
+    scale: int
+}
+
+branch _parse_decimal(text: str, what: str) -> _Decimal {
+    plant s = text.trim()
+    plant exponent = 0
+    plant e_at = s.find("e") ?? (s.find("E") ?? -1)
+    if e_at >= 0 {
+        plant exp_text = s[e_at + 1..len(s)]
+        if plant x = try int(exp_text) {
+            exponent = x
+        } else {
+            throw ValueError("{what}: '{text}' is not a number")
+        }
+        s = s[0..e_at]
+    }
+    plant negative = bad
+    if s.starts_with("-") or s.starts_with("+") {
+        negative = s.starts_with("-")
+        s = s[1..len(s)]
+    }
+    plant parts = s.split(".")
+    if len(parts) > 2 or s == "" or s == "." {
+        throw ValueError("{what}: '{text}' is not a number")
+    }
+    plant whole = parts[0]
+    plant frac = if len(parts) == 2 { parts[1] } else { "" }
+    for p in [whole, frac] {
+        if p != "" and not p.is_digit() {
+            throw ValueError("{what}: '{text}' is not a number")
+        }
+    }
+    plant all = whole + frac
+    plant n = 0
+    for ch in all.chars() {
+        n = n * 10 + int(ch)
+    }
+    if negative {
+        n = -n
+    }
+    plant scale = len(frac) - exponent
+    while scale < 0 {
+        n *= 10
+        scale += 1
+    }
+    return _Decimal(n, scale)
+}
+
+## An amount of money: `minor` units of the currency `code` (1999 USD
+## cents is $19.99). Amounts are values in spirit: every operation gives
+## a new `Money`. Make one with `Money(1999, "USD")`, or from text with
+## `money.of("19.99", "USD")`.
+tree Money {
+    minor: int
+    code: str
+
+    ## `minor` units of the currency `code` (either case). Throws a
+    ## `ValueError` for an unknown currency.
+    branch init(minor: int, code: str) {
+        self.minor = minor
+        self.code = currency(code).code
+    }
+
+    ## The currency's details.
+    branch currency() -> Currency => currency(self.code)
+
+    branch _same(other: Money, op: str) {
+        if other.code != self.code {
+            throw CurrencyMismatchError("money: can't {op} {self.code} and {other.code}", self.code, other.code)
+        }
+    }
+
+    ## `a + b`: the sum; both in the same currency, or a `CurrencyMismatchError`.
+    branch plus(other: Money) -> Money {
+        self._same(other, "add")
+        return Money(self.minor + other.minor, self.code)
+    }
+
+    ## `a - b`: the difference; both in the same currency.
+    branch minus(other: Money) -> Money {
+        self._same(other, "subtract")
+        return Money(self.minor - other.minor, self.code)
+    }
+
+    ## `-a`: the amount with its sign changed.
+    branch negate() -> Money => Money(-self.minor, self.code)
+
+    ## `a * n`: the amount `n` times over (exact).
+    branch times(n: int) -> Money => Money(self.minor * n, self.code)
+
+    ## The amount times `factor`, rounded to a minor unit. The factor is
+    ## taken as the decimal it prints as (`1.1` is exactly 11/10, not the
+    ## binary float nearest it), so `of("10.00", "USD").multiply(1.1)` is
+    ## exactly $11.00.
+    branch multiply(factor: float, rounding: Rounding = Rounding.HalfEven) -> Money {
+        if not math.is_finite(factor) {
+            throw ValueError("money: can't multiply by {factor}")
+        }
+        plant d = _parse_decimal(str(factor), "money.multiply")
+        return Money(_div_round(self.minor * d.digits, _pow10(d.scale), rounding), self.code)
+    }
+
+    ## The amount times `numerator / denominator`, rounded to a minor unit:
+    ## exact rational scaling, for rates such as 7/100 or 1/3.
+    branch multiply_fraction(numerator: int, denominator: int, rounding: Rounding = Rounding.HalfEven) -> Money {
+        if denominator == 0 {
+            throw ZeroDivisionError("money: a fraction's denominator is 0")
+        }
+        plant n = self.minor * numerator
+        plant d = denominator
+        if d < 0 {
+            n = -n
+            d = -d
+        }
+        return Money(_div_round(n, d, rounding), self.code)
+    }
+
+    ## The amount shared out in proportion to `ratios` (each 0 or more,
+    ## not all 0), without losing a minor unit: the parts always add up to
+    ## the amount. Units left over after the exact shares go one each to
+    ## the parts with the largest remainders, earlier parts first on a tie.
+    branch allocate(ratios: list[int]) -> list[Money] {
+        if len(ratios) == 0 {
+            throw ValueError("money.allocate: no ratios")
+        }
+        plant total = 0
+        for r in ratios {
+            if r < 0 {
+                throw ValueError("money.allocate: ratio {r} is negative")
+            }
+            total += r
+        }
+        if total == 0 {
+            throw ValueError("money.allocate: the ratios add up to 0")
+        }
+        plant amount = if self.minor < 0 { -self.minor } else { self.minor }
+        plant shares: list[int] = []
+        plant remainders: list[int] = []
+        plant given = 0
+        for r in ratios {
+            plant share = amount * r // total
+            shares.push(share)
+            remainders.push(amount * r - share * total)
+            given += share
+        }
+        plant left = amount - given
+        plant order = _indexes(len(ratios)).sorted_by((i) => -remainders[i])
+        for k in 0..left {
+            shares[order[k]] += 1
+        }
+        plant out: list[Money] = []
+        for s in shares {
+            out.push(Money(if self.minor < 0 { -s } else { s }, self.code))
+        }
+        return out
+    }
+
+    ## The amount split into `n` parts as equal as they can be; the first
+    ## parts get the leftover minor units.
+    branch split(n: int) -> list[Money] {
+        if n <= 0 {
+            throw ValueError("money.split: n must be at least 1, got {n}")
+        }
+        plant ones: list[int] = []
+        for _ in 0..n {
+            ones.push(1)
+        }
+        return self.allocate(ones)
+    }
+
+    ## Negative, zero or positive as the amount is less than, equal to or
+    ## more than `other` (same currency only): what `<` and `sorted` use.
+    branch compare(other: Money) -> int {
+        self._same(other, "compare")
+        if self.minor < other.minor {
+            return -1
+        }
+        if self.minor > other.minor {
+            return 1
+        }
+        return 0
+    }
+
+    ## `a == b`: the same currency and the same amount.
+    branch equals(other: Money) -> bool => self.code == other.code and self.minor == other.minor
+
+    ## Is the amount zero?
+    branch is_zero() -> bool => self.minor == 0
+
+    ## Is the amount below zero?
+    branch is_negative() -> bool => self.minor < 0
+
+    ## Is the amount above zero?
+    branch is_positive() -> bool => self.minor > 0
+
+    ## The amount without its sign.
+    branch abs() -> Money => if self.minor < 0 { self.negate() } else { self }
+
+    ## The amount as plain decimal text with all its minor digits and no
+    ## grouping or symbol: `"-1234.50"`, `"1235"` for JPY.
+    branch amount() -> str {
+        plant digits = self.currency().digits
+        plant whole = _abs_text(self.minor)
+        plant sign = if self.minor < 0 { "-" } else { "" }
+        if digits == 0 {
+            return sign + whole
+        }
+        plant padded = whole.pad_start(digits + 1, "0")
+        plant cut = len(padded) - digits
+        return "{sign}{padded[0..cut]}.{padded[cut..len(padded)]}"
+    }
+
+    ## The amount the way its currency is usually written: `$1,234.56`,
+    ## `1.234,56 €`, `¥1,235`, `₹12,34,567.00`, with a minus sign before a
+    ## negative amount (`-$5.00`), or in brackets with `accounting`
+    ## (`($5.00)`). Without `symbol`, only the number: `1,234.56`.
+    branch format(symbol: bool = good, accounting: bool = bad) -> str {
+        plant c = self.currency()
+        plant number = _group(self.abs().amount(), c)
+        plant text = number
+        if symbol {
+            plant gap = if c.space { " " } else { "" }
+            text = if c.symbol_first { c.symbol + gap + number } else { number + gap + c.symbol }
+        }
+        if self.minor < 0 {
+            if accounting {
+                return "({text})"
+            }
+            return "-" + text
+        }
+        return text
+    }
+
+    ## The amount with its ISO code instead of a symbol, the same in
+    ## every currency: `USD 1,234.56`, `EUR -0.50`.
+    branch format_code() -> str {
+        plant c = self.currency()
+        plant number = _group(self.abs().amount(), Currency(c.code, c.digits, c.symbol, indian: c.indian))
+        plant sign = if self.minor < 0 { "-" } else { "" }
+        return "{c.code} {sign}{number}"
+    }
+
+    ## `amount()` and the code: `12.34 USD`. This is how a `Money` prints.
+    branch to_str() -> str => "{self.amount()} {self.code}"
+}
+
+# 0 to n - 1, for sorting indexes.
+branch _indexes(n: int) -> list[int] {
+    plant xs: list[int] = []
+    for i in 0..n {
+        xs.push(i)
+    }
+    return xs
+}
+
+branch _abs_text(n: int) -> str {
+    plant text = str(n)
+    if text.starts_with("-") {
+        return text[1..len(text)]
+    }
+    return text
+}
+
+# "1234567.89" (no sign) with the currency's separators.
+branch _group(plain: str, c: Currency) -> str {
+    plant parts = plain.split(".")
+    plant whole = parts[0].chars()
+    plant groups: list[str] = []
+    plant end = len(whole)
+    plant size = 3
+    while end > size {
+        groups.push(whole[end - size..end].join(""))
+        end -= size
+        if c.indian {
+            size = 2
+        }
+    }
+    groups.push(whole[0..end].join(""))
+    groups.reverse()
+    plant out = groups.join(c.thousands)
+    if len(parts) == 2 {
+        out += c.decimal + parts[1]
+    }
+    return out
+}
+
+## The amount written in `text` in currency `code`, read exactly:
+## `of("19.99", "USD")`, `of("-0.5", "EUR")`, `of("1200", "JPY")`. Text
+## has an optional sign, digits and an optional decimal point and
+## fraction; no symbol or grouping. More decimals than the currency has
+## is a `ValueError` unless a `rounding` is given.
+branch of(text: str, code: str, rounding: Rounding? = none) -> Money {
+    plant c = currency(code)
+    if text.trim().contains("e") or text.trim().contains("E") {
+        throw ValueError("money.of: '{text}' is not an amount")
+    }
+    plant d = _parse_decimal(text, "money.of")
+    if d.scale <= c.digits {
+        return Money(d.digits * _pow10(c.digits - d.scale), c.code)
+    }
+    if plant r = rounding {
+        return Money(_div_round(d.digits, _pow10(d.scale - c.digits), r), c.code)
+    }
+    throw ValueError("money.of: '{text}' has more than {c.digits} decimals for {c.code}; pass a rounding to round it")
+}
+
+## Nothing, in currency `code`.
+branch zero(code: str) -> Money => Money(0, code)
+
+## The total of `amounts`, all in currency `code` (zero for an empty list).
+branch sum(amounts: list[Money], code: str) -> Money {
+    plant total = zero(code)
+    for m in amounts {
+        total = total + m
+    }
+    return total
+}

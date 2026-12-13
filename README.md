@@ -17,6 +17,7 @@ plum add slugify
 | [ansi](ansi/) | Terminal colours and styles with ANSI escape codes: 16, 256 and true colours, bold and friends, `NO_COLOR` and `FORCE_COLOR`, strip and visible width. |
 | [base32](base32/) | Base32 encoding (RFC 4648): the standard and extended hex alphabets, and Crockford's for bytes and numbers. |
 | [base58](base58/) | Base58 and Base58Check encoding in the Bitcoin, Flickr and Ripple alphabets. |
+| [bloom-filter](bloom-filter/) | Bloom filters: sized from expected items and false-positive rate, SHA-256 double hashing, union and intersection, and a text form to save and load. |
 | [colour](colour/) | Colours: hex, RGB, HSL and HSV, CSS colour strings and the 148 named colours, lighten, mix and invert, WCAG contrast ratios. |
 | [config](config/) | Layered configuration: defaults, then a TOML or JSON file, then environment variables with a prefix; typed getters with clear missing-key and wrong-type errors. |
 | [cookies](cookies/) | HTTP cookies for `net.http`: read the `Cookie` header, write `Set-Cookie` with every attribute, parse `Set-Cookie`, and sign values with HMAC-SHA256. |
@@ -30,6 +31,7 @@ plum add slugify
 | [fsm](fsm/) | Finite state machines: states, events, guarded transitions, enter, exit and transition hooks, history with undo, invalid-transition errors, and Graphviz output. |
 | [fuzzy](fuzzy/) | Fuzzy string matching: Levenshtein and Damerau (OSA) distances, Jaro and Jaro-Winkler similarity, and ranked fuzzy search with did-you-mean suggestions. |
 | [graph](graph/) | Directed and undirected graphs: BFS, DFS, shortest and cheapest paths (Dijkstra), topological sort, cycle detection, connected and strongly connected components, DOT output. |
+| [hashids](hashids/) | Hashids: short, non-sequential ids from integers and back, with salt, minimum length and alphabet, matching the reference implementations. |
 | [heap](heap/) | Binary heaps and priority queues: min, max or custom order, heapify in O(n), push, pop, peek, n smallest and largest, and a stable priority queue. |
 | [http-retry](http-retry/) | An HTTP client on `net.http` that retries: exponential backoff with jitter, `Retry-After`, idempotent methods only, timeouts, a base URL and default headers, and JSON in and out. |
 | [humanize](humanize/) | Numbers, sizes and times for people: 1.2 MB, 1,234,567, 5.6M, 1 hour and 2 minutes, 3 minutes ago, 21st, and parsing sizes like 10 KiB back to bytes. |
@@ -40,6 +42,8 @@ plum add slugify
 | [lorem](lorem/) | Lorem ipsum placeholder text: words, sentences, paragraphs, titles and text of a given length, the same for the same variant on every run and machine. |
 | [lru-cache](lru-cache/) | A bounded least-recently-used cache from str keys to Json values, with constant-time operations and hit, miss and eviction counts. |
 | [matrix](matrix/) | Dense float matrices and vectors: arithmetic, transpose, determinant, inverse, rank, powers and solving linear systems with partial pivoting. |
+| [money](money/) | Exact money in minor units with ISO 4217 currencies: add, scale with explicit rounding, allocate and split without losing a cent, and format as each currency is written. |
+| [mustache](mustache/) | Mustache templates: escaped and raw variables, sections, inverted sections, comments, partials and set delimiters, passing the official spec's cases. |
 | [progress](progress/) | Progress bars and spinners for terminals, with rate and time left; plain milestone lines when the output isn't a terminal. |
 | [prompt](prompt/) | Ask questions on the terminal: text with defaults and validation, yes/no, a choice from a list, several choices, numbers in a range; asks again on a bad answer. |
 | [quickcheck](quickcheck/) | Property-based testing for `plum test`: generators for ints, floats, strings, lists and records, shrinking of failing cases, reproducible seeds. |
