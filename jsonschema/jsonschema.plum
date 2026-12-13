@@ -1,6 +1,7 @@
 ## jsonschema: validate `Json` values against a JSON Schema.
 ##
 ## ```plum
+## seed fs
 ## seed json
 ## seed jsonschema
 ## plant schema = json.parse(fs.read("person.schema.json"))

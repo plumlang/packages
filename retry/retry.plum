@@ -5,7 +5,17 @@
 ## trying in all, and which errors are worth another try.
 ##
 ## ```plum
+## seed net.http
 ## seed retry
+##
+## branch fetch_page() -> str {
+##     plant res = http.get("https://plum.elixpo.com/")  # a NetError if it can't connect
+##     if res.status >= 500 {
+##         throw IOError("{res}")                        # 503 Service Unavailable: try again
+##     }
+##     return res.body
+## }
+##
 ## plant body = retry.run_str(() => fetch_page(), retry.Policy(max_attempts: 4))
 ## ```
 

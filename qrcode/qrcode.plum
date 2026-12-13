@@ -5,6 +5,7 @@
 ## it. The mask is chosen by the standard's penalty rules, or forced.
 ##
 ## ```plum
+## seed fs
 ## seed qrcode
 ## plant code = qrcode.encode("https://plum.elixpo.com")
 ## drop(code.to_text())                 # blocks for a terminal

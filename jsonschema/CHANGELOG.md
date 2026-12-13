@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Docs: the module's example seeds `fs`, which it uses, so it compiles
+  (#17).
+
 ## 1.0.0
 
 - First release: `validate`, `is_valid`, `check`,

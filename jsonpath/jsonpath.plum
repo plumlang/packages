@@ -1,6 +1,7 @@
 ## jsonpath: query `Json` values with JSONPath (RFC 9535).
 ##
 ## ```plum
+## seed fs
 ## seed json
 ## seed jsonpath
 ## plant store = json.parse(fs.read("store.json"))
