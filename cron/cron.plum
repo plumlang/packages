@@ -1,0 +1,381 @@
+## cron: cron expressions and their next run times.
+##
+## Reads the five fields of a crontab line (minute, hour, day of month,
+## month, day of week) as Vixie cron does, and finds when it next runs.
+## Times are seconds since 1970-01-01 UTC, as `time.now()` gives.
+##
+## ```plum
+## seed cron
+## seed time
+## plant s = cron.parse("*/15 9-17 * * MON-FRI")
+## for t in s.next_n(time.now(), 3) {
+##     drop(time.format(t, utc: good))
+## }
+## ```
+
+root _MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+root _DAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+root _MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+## The largest UTC offset `parse` takes, in minutes either way (18 hours).
+root MAX_OFFSET = 1080
+
+## A parsed cron expression. Each list holds the values its field allows,
+## in order: `minutes` 0-59, `hours` 0-23, `days` 1-31, `months` 1-12 and
+## `weekdays` 0-6 (0 is Sunday). `offset_minutes` is the fixed offset from
+## UTC its fields are read in.
+tree Schedule {
+    expression: str
+    minutes: list[int]
+    hours: list[int]
+    days: list[int]
+    months: list[int]
+    weekdays: list[int]
+    offset_minutes: int
+    _any_day: bool
+    _any_weekday: bool
+
+    ## Does the schedule run in the minute that holds `t`?
+    branch matches(t: float) -> bool {
+        plant minute = _floor_div(_local_seconds(t, self.offset_minutes), 60)
+        plant day = _floor_div(minute, 1440)
+        plant of_day = minute - day * 1440
+        plant date = civil_from_days(day)
+        return date[1] in self.months and self._day_ok(day, date[2]) and of_day // 60 in self.hours and of_day % 60 in self.minutes
+    }
+
+    ## The first time after `t` (strictly after, at the start of a
+    ## minute) that the schedule runs.
+    branch next(t: float) -> float {
+        plant minute = _floor_div(_local_seconds(t, self.offset_minutes), 60) + 1
+        plant day = _floor_div(minute, 1440)
+        plant of_day = minute - day * 1440
+        plant first_year = civil_from_days(day)[0]
+        while good {
+            plant date = civil_from_days(day)
+            if date[0] > first_year + 400 {
+                # Unreachable for a schedule parse accepted; a guard all the same.
+                throw ValueError("cron: '{self.expression}' doesn't run in 400 years")
+            }
+            if not (date[1] in self.months) {
+                day = _next_month_start(date[0], date[1])
+                of_day = 0
+                continue
+            }
+            if not self._day_ok(day, date[2]) {
+                day += 1
+                of_day = 0
+                continue
+            }
+            plant hour = _at_or_after(self.hours, of_day // 60)
+            if hour < 0 {
+                day += 1
+                of_day = 0
+                continue
+            }
+            plant from_minute = if hour == of_day // 60 { of_day % 60 } else { 0 }
+            plant min = _at_or_after(self.minutes, from_minute)
+            if min < 0 {
+                of_day = (hour + 1) * 60
+                continue
+            }
+            return float((day * 1440 + hour * 60 + min) * 60 - self.offset_minutes * 60)
+        }
+    }
+
+    ## The next `n` run times after `t`, in order.
+    branch next_n(t: float, n: int) -> list[float] {
+        plant out: list[float] = []
+        plant at = t
+        for _ in 0..n {
+            at = self.next(at)
+            out.push(at)
+        }
+        return out
+    }
+
+    ## The run times after `start` and up to `end` (both seconds since
+    ## 1970), at most `limit` of them.
+    branch between(start: float, end: float, limit: int = 1000) -> list[float] {
+        plant out: list[float] = []
+        plant at = start
+        while len(out) < limit {
+            at = self.next(at)
+            if at > end {
+                break
+            }
+            out.push(at)
+        }
+        return out
+    }
+
+    ## The expression as it was written.
+    branch to_str() -> str => self.expression
+
+    # The day-of-month and day-of-week rule: when either field starts
+    # with '*' a day must match both; when both are restricted, either.
+    branch _day_ok(day: int, day_of_month: int) -> bool {
+        plant dom = day_of_month in self.days
+        plant dow = weekday(day) in self.weekdays
+        if self._any_day or self._any_weekday {
+            return dom and dow
+        }
+        return dom or dow
+    }
+}
+
+## Reads a cron expression: five fields separated by spaces, or a macro.
+## `offset_minutes` reads the fields in a fixed offset from UTC (330 for
+## UTC+05:30, -300 for UTC-05:00); there are no time zone rules or
+## daylight saving. Throws a `ValueError` that says which field is wrong
+## and why, or that the expression never runs (`0 0 30 2 *`).
+branch parse(expression: str, offset_minutes: int = 0) -> Schedule {
+    if offset_minutes < -MAX_OFFSET or offset_minutes > MAX_OFFSET {
+        throw ValueError("cron: the offset {offset_minutes} is out of range: from -{MAX_OFFSET} to {MAX_OFFSET} minutes")
+    }
+    plant text = expression.trim()
+    plant fields = _expand_macro(text).split()
+    if len(fields) != 5 {
+        plant hint = if len(fields) == 6 { " (seconds and years fields aren't supported)" } else { "" }
+        throw ValueError("cron: '{text}' has {len(fields)} fields; expected 5: minute hour day-of-month month day-of-week{hint}")
+    }
+    plant no_names: list[str] = []
+    plant minutes = _field(fields[0], "minute", 0, 59, no_names)
+    plant hours = _field(fields[1], "hour", 0, 23, no_names)
+    plant days = _field(fields[2], "day of month", 1, 31, no_names)
+    plant months = _field(fields[3], "month", 1, 12, _MONTHS)
+    plant weekdays_7 = _field(fields[4], "day of week", 0, 7, _DAYS)
+    plant weekdays: list[int] = []
+    for d in 0..7 {
+        if d in weekdays_7 or (d == 0 and 7 in weekdays_7) {
+            weekdays.push(d)
+        }
+    }
+    plant any_day = fields[2].starts_with("*")
+    plant any_weekday = fields[4].starts_with("*")
+    if any_weekday and not any_day {
+        plant possible = bad
+        for m in months {
+            for d in days {
+                if d <= _MONTH_DAYS[m - 1] {
+                    possible = good
+                }
+            }
+        }
+        if not possible {
+            throw ValueError("cron: '{text}' never runs: none of its days of the month are in its months")
+        }
+    }
+    return Schedule(text, minutes, hours, days, months, weekdays, offset_minutes, any_day, any_weekday)
+}
+
+## Why `expression` isn't a cron expression `parse` accepts, or `none`.
+branch problem(expression: str) -> str? {
+    try {
+        parse(expression)
+    } catch e: ValueError {
+        return e.message
+    }
+    return none
+}
+
+## Is `expression` a cron expression `parse` accepts?
+branch is_valid(expression: str) -> bool => problem(expression) == none
+
+## The first run of `expression` after `t`, in UTC. See `parse`.
+branch next(expression: str, t: float) -> float => parse(expression).next(t)
+
+## The next `n` runs of `expression` after `t`, in UTC.
+branch next_n(expression: str, t: float, n: int) -> list[float] => parse(expression).next_n(t, n)
+
+## Does `expression` run in the minute that holds `t`, in UTC?
+branch matches(expression: str, t: float) -> bool => parse(expression).matches(t)
+
+## Seconds since 1970-01-01 UTC for a date and time in UTC (the proleptic
+## Gregorian calendar). Throws a `ValueError` for a month or day that
+## doesn't exist, such as February 30.
+branch timestamp(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0) -> float {
+    if month < 1 or month > 12 or day < 1 or day > days_in_month(year, month) {
+        throw ValueError("cron.timestamp: {year}-{month}-{day} is not a date")
+    }
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
+        throw ValueError("cron.timestamp: {hour}:{minute}:{second} is not a time of day")
+    }
+    return float(days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second)
+}
+
+## Is `year` a leap year in the Gregorian calendar?
+branch is_leap_year(year: int) -> bool => year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+
+## The number of days in a month (1 to 12) of a year.
+branch days_in_month(year: int, month: int) -> int {
+    if month == 2 and not is_leap_year(year) {
+        return 28
+    }
+    return _MONTH_DAYS[month - 1]
+}
+
+## Days since 1970-01-01 for a date (negative before it).
+branch days_from_civil(year: int, month: int, day: int) -> int {
+    plant y = if month <= 2 { year - 1 } else { year }
+    plant era = _floor_div(y, 400)
+    plant yoe = y - era * 400
+    plant mp = if month > 2 { month - 3 } else { month + 9 }
+    plant doy = (153 * mp + 2) // 5 + day - 1
+    plant doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+## The date `days` after 1970-01-01, as [year, month, day].
+branch civil_from_days(days: int) -> list[int] {
+    plant z = days + 719468
+    plant era = _floor_div(z, 146097)
+    plant doe = z - era * 146097
+    plant yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    plant doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    plant mp = (5 * doy + 2) // 153
+    plant day = doy - (153 * mp + 2) // 5 + 1
+    plant month = if mp < 10 { mp + 3 } else { mp - 9 }
+    plant year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    return [year, month, day]
+}
+
+## The day of the week of the day `days` after 1970-01-01: 0 is Sunday,
+## 6 Saturday.
+branch weekday(days: int) -> int => (days + 4) % 7
+
+branch _floor_div(a: int, b: int) -> int => a // b
+
+branch _local_seconds(t: float, offset_minutes: int) -> int {
+    plant whole = int(t)
+    if float(whole) > t {
+        whole -= 1
+    }
+    return whole + offset_minutes * 60
+}
+
+branch _next_month_start(year: int, month: int) -> int {
+    if month == 12 {
+        return days_from_civil(year + 1, 1, 1)
+    }
+    return days_from_civil(year, month + 1, 1)
+}
+
+# The first value in the sorted list at or after n, or -1.
+branch _at_or_after(values: list[int], n: int) -> int {
+    for v in values {
+        if v >= n {
+            return v
+        }
+    }
+    return -1
+}
+
+branch _expand_macro(text: str) -> str {
+    if not text.starts_with("@") {
+        return text
+    }
+    return match text.lower() {
+        "@yearly", "@annually" => "0 0 1 1 *"
+        "@monthly" => "0 0 1 * *"
+        "@weekly" => "0 0 * * 0"
+        "@daily", "@midnight" => "0 0 * * *"
+        "@hourly" => "0 * * * *"
+        "@reboot" => _no_reboot()
+        else => _unknown_macro(text)
+    }
+}
+
+branch _no_reboot() -> str {
+    throw ValueError("cron: @reboot runs at start-up, not at a time, so it has no next run")
+}
+
+branch _unknown_macro(text: str) -> str {
+    throw ValueError("cron: unknown macro '{text}'; known: @yearly @annually @monthly @weekly @daily @midnight @hourly")
+}
+
+# The sorted values one field allows.
+branch _field(text: str, what: str, low: int, high: int, names: list[str]) -> list[int] {
+    plant allowed: list[bool] = []
+    for _ in 0..=high {
+        allowed.push(bad)
+    }
+    for item in text.split(",") {
+        if item == "" {
+            throw ValueError("cron: the {what} field '{text}' has an empty item")
+        }
+        plant parts = item.split("/")
+        if len(parts) > 2 {
+            throw ValueError("cron: the {what} field has '{item}' with more than one '/'")
+        }
+        plant step = 1
+        if len(parts) == 2 {
+            if not (parts[1].is_digit() and len(parts[1]) > 0) {
+                throw ValueError("cron: the {what} field's step in '{item}' must be a whole number")
+            }
+            step = int(parts[1])
+            if step < 1 or step > high {
+                throw ValueError("cron: the {what} field's step {step} in '{item}' is out of range: from 1 to {high}")
+            }
+        }
+        plant base = parts[0]
+        plant first = low
+        plant last = high
+        if base == "*" {
+            first = low
+        } else if base.contains("-") {
+            plant ends = base.split("-")
+            if len(ends) != 2 {
+                throw ValueError("cron: the {what} field's range '{base}' must be FIRST-LAST")
+            }
+            first = _value(ends[0], what, low, high, names)
+            last = _value(ends[1], what, low, high, names)
+            if first > last {
+                throw ValueError("cron: the {what} field's range '{base}' goes backwards")
+            }
+        } else {
+            first = _value(base, what, low, high, names)
+            if len(parts) == 1 {
+                last = first
+            }
+        }
+        plant v = first
+        while v <= last {
+            allowed[v] = good
+            v += step
+        }
+    }
+    plant out: list[int] = []
+    for v in low..=high {
+        if allowed[v] {
+            out.push(v)
+        }
+    }
+    return out
+}
+
+branch _value(text: str, what: str, low: int, high: int, names: list[str]) -> int {
+    if text == "" {
+        throw ValueError("cron: the {what} field has a missing number")
+    }
+    if text.is_digit() {
+        plant n = int(text)
+        if n < low or n > high {
+            throw ValueError("cron: {what} {n} is out of range: from {low} to {high}")
+        }
+        return n
+    }
+    plant up = text.upper()
+    for i, name in names.enumerate() {
+        if up == name {
+            return i + low
+        }
+    }
+    if text == "?" or text.contains("#") or text.ends_with("W") or text.ends_with("L") {
+        throw ValueError("cron: '{text}' in the {what} field is Quartz syntax, which isn't supported")
+    }
+    if len(names) > 0 {
+        throw ValueError("cron: '{text}' is not a {what}: use a number from {low} to {high} or a name like {names[0]}")
+    }
+    throw ValueError("cron: '{text}' is not a {what}: use a number from {low} to {high}")
+}

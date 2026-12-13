@@ -1,0 +1,185 @@
+seed test
+seed ./cron
+
+# Expected run times below come from a separate brute-force scan, minute
+# by minute, written in Python with its datetime module.
+
+branch _check(expression: str, start: float, want: list[float], offset: int = 0) {
+    plant got = cron.parse(expression, offset_minutes: offset).next_n(start, len(want))
+    assert(got == want, "{expression} after {start}: got {got}, want {want}")
+}
+
+branch test_weekday_working_hours() {
+    # From Saturday 2026-12-12 10:00 to Monday 09:00.
+    _check("*/15 9-17 * * MON-FRI", 1797069600.0, [1797238800.0, 1797239700.0, 1797240600.0])
+}
+
+branch test_february_29_leap_years() {
+    _check("0 0 29 2 *", cron.timestamp(2025, 1, 1), [cron.timestamp(2028, 2, 29), cron.timestamp(2032, 2, 29)])
+    # 2100 is not a leap year, so from 2096 the next is 2104.
+    _check("0 0 29 2 *", cron.timestamp(2096, 3, 1), [cron.timestamp(2104, 2, 29)])
+}
+
+branch test_31st_skips_short_months() {
+    _check("0 0 31 * *", cron.timestamp(2026, 1, 31), [cron.timestamp(2026, 3, 31), cron.timestamp(2026, 5, 31), cron.timestamp(2026, 7, 31)])
+}
+
+branch test_year_rollover() {
+    _check("59 23 31 12 *", cron.timestamp(2026, 12, 31, 23, 59), [1830297540.0, 1861919940.0])
+    _check("@yearly", cron.timestamp(2026, 12, 31, 23, 59, 59), [cron.timestamp(2027, 1, 1)])
+}
+
+branch test_day_of_month_or_day_of_week() {
+    # Both restricted: the 1st of the month, or any Monday.
+    _check("0 12 1 * MON", cron.timestamp(2026, 12, 1, 12, 0), [1796644800.0, 1797249600.0, 1797854400.0, 1798459200.0])
+    _check("30 4 1,15 * 5", 1797120000.0, [1797309000.0, 1797568200.0, 1798173000.0, 1798777800.0])
+    _check("0 0 30 2 MON", 1797120000.0, [1801440000.0, 1802044800.0])
+}
+
+branch test_star_step_day_means_both() {
+    # '*/2' starts with '*', so a day must be odd and a Monday (Vixie cron).
+    _check("0 0 */2 * MON", cron.timestamp(2026, 12, 1), [1796601600.0, 1797811200.0, 1799625600.0])
+}
+
+branch test_steps_ranges_lists_and_names() {
+    _check("5-10/2 */6 * jan,jul sun-tue", 1797120000.0, [1798934700.0, 1798934820.0, 1798934940.0, 1798956300.0, 1798956420.0])
+    plant s = cron.parse("5-10/2 */6 * jan,jul sun-tue")
+    assert(s.minutes == [5, 7, 9], "{s.minutes}")
+    assert(s.hours == [0, 6, 12, 18], "{s.hours}")
+    assert(s.months == [1, 7] and s.weekdays == [0, 1, 2], "{s.months} {s.weekdays}")
+    assert(len(s.days) == 31)
+    plant t = cron.parse("10/20 0 1 * *")
+    assert(t.minutes == [10, 30, 50], "{t.minutes}")
+}
+
+branch test_seven_is_sunday() {
+    plant a = cron.parse("0 0 * * 7")
+    plant b = cron.parse("0 0 * * SUN")
+    assert(a.weekdays == [0] and b.weekdays == [0])
+    assert(cron.parse("0 0 * * 5-7").weekdays == [0, 5, 6])
+    assert(cron.parse("0 0 * * 0-7").weekdays == [0, 1, 2, 3, 4, 5, 6])
+}
+
+branch test_macros() {
+    plant t = cron.timestamp(2026, 12, 13, 10, 20)
+    assert(cron.next("@hourly", t) == cron.timestamp(2026, 12, 13, 11, 0))
+    assert(cron.next("@daily", t) == cron.timestamp(2026, 12, 14))
+    assert(cron.next("@midnight", t) == cron.timestamp(2026, 12, 14))
+    # 2026-12-13 is a Sunday: the next Sunday midnight is a week on.
+    assert(cron.next("@weekly", t) == cron.timestamp(2026, 12, 20))
+    assert(cron.next("@monthly", t) == cron.timestamp(2027, 1, 1))
+    assert(cron.next("@ANNUALLY", t) == cron.timestamp(2027, 1, 1))
+}
+
+branch test_fixed_offsets() {
+    _check("0 9 * * *", 1797120000.0, [1797132600.0, 1797219000.0], offset: 330)
+    _check("0 9 * * *", 1797120000.0, [1797170400.0, 1797256800.0], offset: -300)
+    plant s = cron.parse("0 9 * * *", offset_minutes: 330)
+    assert(s.matches(cron.timestamp(2026, 12, 13, 3, 30, 59)))
+    assert(not s.matches(cron.timestamp(2026, 12, 13, 9, 0)))
+}
+
+branch test_before_1970() {
+    _check("0 0 1 1 *", -18489600.0, [0.0, 31536000.0])
+    assert(cron.next("* * * * *", -0.5) == 0.0)
+    assert(cron.next("* * * * *", -60.5) == -60.0)
+}
+
+branch test_next_is_strictly_after() {
+    plant t = cron.timestamp(2026, 12, 13, 10, 0)
+    assert(cron.next("0 10 * * *", t) == cron.timestamp(2026, 12, 14, 10, 0))
+    assert(cron.next("* * * * *", t) == t + 60.0)
+    assert(cron.next("* * * * *", t + 0.25) == t + 60.0)
+    assert(cron.next("* * * * *", t - 0.25) == t)
+}
+
+branch test_matches() {
+    plant t = cron.timestamp(2026, 12, 14, 9, 15, 30)
+    assert(cron.matches("*/15 9-17 * * MON-FRI", t))
+    assert(not cron.matches("*/15 9-17 * * MON-FRI", t + 60.0))
+    assert(not cron.matches("*/15 9-17 * * SAT,SUN", t))
+    assert(cron.matches("15 9 14 12 *", t))
+}
+
+branch test_between() {
+    plant s = cron.parse("0 */6 * * *")
+    plant start = cron.timestamp(2026, 12, 13)
+    plant runs = s.between(start, start + 86400.0)
+    assert(runs == [start + 21600.0, start + 43200.0, start + 64800.0, start + 86400.0], "{runs}")
+    assert(len(s.between(start, start + 864000.0, limit: 5)) == 5)
+    assert(len(s.next_n(start, 0)) == 0)
+}
+
+branch test_prints_its_expression() {
+    plant s = cron.parse("  0 0 * * *  ")
+    assert(str(s) == "0 0 * * *", str(s))
+}
+
+branch test_impossible_expressions() {
+    for expression in ["0 0 30 2 *", "0 0 31 4,6,9,11 *", "0 0 31 2-4/2 *"] {
+        plant e = test.throws(() => {
+            cron.parse(expression)
+        })
+        assert(e is ValueError and e.message.contains("never runs"), "{expression}: {e.message}")
+    }
+    assert(cron.is_valid("0 0 31 1-2 *"))
+}
+
+branch test_parse_errors() {
+    plant cases: map[str, str] = {
+        "": "0 fields",
+        "* * * *": "4 fields",
+        "0 * * * * *": "seconds",
+        "60 * * * *": "minute 60 is out of range",
+        "* 24 * * *": "hour 24",
+        "* * 0 * *": "day of month 0",
+        "* * * 13 *": "month 13",
+        "* * * * 8": "day of week 8",
+        "5-2 * * * *": "goes backwards",
+        "*/0 * * * *": "step 0",
+        "*/x * * * *": "whole number",
+        "1,,2 * * * *": "empty item",
+        "1/2/3 * * * *": "more than one",
+        "* * * FOO *": "'FOO' is not a month",
+        "* * * * FUNDAY": "like SUN",
+        "a * * * *": "not a minute",
+        "0 0 L * *": "Quartz",
+        "0 0 ? * MON": "Quartz",
+        "0 0 * * MON#2": "Quartz",
+        "@reboot": "start-up",
+        "@fortnightly": "unknown macro",
+    }
+    for expression, part in cases {
+        plant why = cron.problem(expression) ?? "(accepted)"
+        assert(why.contains(part), "'{expression}': {why}")
+        assert(not cron.is_valid(expression))
+    }
+}
+
+branch test_bad_offset() {
+    plant e = test.throws(() => {
+        cron.parse("* * * * *", offset_minutes: 2000)
+    })
+    assert(e is ValueError)
+}
+
+branch test_calendar_helpers() {
+    assert(cron.timestamp(1970, 1, 1) == 0.0)
+    assert(cron.timestamp(2000, 3, 1) == 951868800.0)
+    assert(cron.timestamp(2026, 12, 13, 9, 52, 59) == 1797155579.0)
+    assert(cron.days_from_civil(1969, 12, 31) == -1)
+    assert(cron.civil_from_days(-1) == [1969, 12, 31])
+    assert(cron.civil_from_days(11016) == [2000, 2, 29])
+    assert(cron.weekday(0) == 4, "1970-01-01 was a Thursday")
+    assert(cron.weekday(cron.days_from_civil(2026, 12, 13)) == 0)
+    assert(cron.is_leap_year(2000) and cron.is_leap_year(2024) and not cron.is_leap_year(2100))
+    assert(cron.days_in_month(2026, 2) == 28 and cron.days_in_month(2028, 2) == 29)
+    for day in -800000..-799000 {
+        plant d = cron.civil_from_days(day)
+        assert(cron.days_from_civil(d[0], d[1], d[2]) == day, "{day}")
+    }
+    plant e = test.throws(() => {
+        cron.timestamp(2026, 2, 30)
+    })
+    assert(e is ValueError)
+}

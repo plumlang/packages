@@ -1,0 +1,246 @@
+## ulid: Universally Unique Lexicographically Sortable Identifiers.
+##
+## A ULID is 128 bits: a 48-bit timestamp in milliseconds since
+## 1970-01-01 UTC, then 80 random bits, written as 26 characters of
+## Crockford's base32 (github.com/ulid/spec). ULIDs made later sort after
+## earlier ones, as text and as bytes.
+##
+## ```plum
+## seed ulid
+## plant id = ulid.generate()           # like 01JF3Q8Z9X4M2V7K5T6R8W0YAB
+## drop(ulid.timestamp(id))             # milliseconds since 1970
+## plant gen = ulid.Generator()
+## drop(gen.next() < gen.next())        # good: monotonic in one millisecond
+## ```
+
+seed time
+seed uuid
+
+## The 32 characters of Crockford's base32, in order of value.
+root ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+## The largest ULID: every bit one. A ULID's first character is at most 7.
+root MAX = "7ZZZZZZZZZZZZZZZZZZZZZZZZZ"
+
+## The largest timestamp a ULID can hold: 2^48 - 1 milliseconds, in the
+## year 10889.
+root MAX_TIME = 281474976710655
+
+# The random part is kept as two 40-bit halves, so nothing overflows an int.
+root _HALF = 1099511627776
+root _HEX = "0123456789abcdef"
+
+## A ULID taken apart: its time in milliseconds and its 80 random bits as
+## two 40-bit halves (`random_high` holds the first 40). `to_str()` gives
+## the 26-character form.
+tree Parts {
+    time: int
+    random_high: int
+    random_low: int
+
+    ## The ULID's text: 26 characters, capitals.
+    branch to_str() -> str => from_parts(self.time, self.random_high, self.random_low)
+}
+
+## Makes ULIDs that are strictly increasing, even within one millisecond:
+## a ULID made in the same millisecond as the one before (or in an earlier
+## one, if the clock went back) gets the previous random part plus one,
+## with the previous time. When the random part can't grow any more (after
+## 2^80 ULIDs in a millisecond) it throws an `OverflowError`.
+tree Generator {
+    _last_time: int = -1
+    _high: int = 0
+    _low: int = 0
+
+    ## The next ULID, at the current time.
+    branch next() -> str => self.next_at(now_ms())
+
+    ## The next ULID for the time `ms` (milliseconds since 1970). Throws a
+    ## `ValueError` if `ms` is outside 0 to `MAX_TIME`.
+    branch next_at(ms: int) -> str {
+        _check_time(ms)
+        if ms > self._last_time {
+            plant r = _random_halves()
+            self._last_time = ms
+            self._high = r[0]
+            self._low = r[1]
+        } else {
+            plant next = _add_one(self._high, self._low, self._last_time)
+            self._high = next[0]
+            self._low = next[1]
+        }
+        return from_parts(self._last_time, self._high, self._low)
+    }
+}
+
+## The ULID right after `id`: the same time, its random part plus one.
+## This is how `Generator` stays monotonic. Throws an `OverflowError` when
+## the random part is already all ones, and a `ValueError` when `id` isn't
+## a ULID.
+branch increment(id: str) -> str {
+    plant p = parse(id)
+    plant next = _add_one(p.random_high, p.random_low, p.time)
+    return from_parts(p.time, next[0], next[1])
+}
+
+# The 80-bit number (high, low) plus one, as [high, low].
+branch _add_one(high: int, low: int, ms: int) -> list[int] {
+    if low < _HALF - 1 {
+        return [high, low + 1]
+    }
+    if high < _HALF - 1 {
+        return [high + 1, 0]
+    }
+    throw OverflowError("ulid: the random part overflowed within millisecond {ms}")
+}
+
+## The current time in milliseconds since 1970-01-01 UTC.
+branch now_ms() -> int => int(time.now() * 1000.0)
+
+## A new ULID for the current time, with 80 random bits from the system's
+## secure random source.
+branch generate() -> str => generate_at(now_ms())
+
+## A new ULID for the time `ms` (milliseconds since 1970), with 80 secure
+## random bits. Throws a `ValueError` if `ms` is outside 0 to `MAX_TIME`.
+branch generate_at(ms: int) -> str {
+    _check_time(ms)
+    plant r = _random_halves()
+    return from_parts(ms, r[0], r[1])
+}
+
+## The ULID with exactly these parts: a time in milliseconds (0 to
+## `MAX_TIME`) and the random bits as two 40-bit halves (each 0 to
+## 2^40 - 1). Throws a `ValueError` when a part is out of range.
+branch from_parts(ms: int, random_high: int, random_low: int) -> str {
+    _check_time(ms)
+    if random_high < 0 or random_high >= _HALF or random_low < 0 or random_low >= _HALF {
+        throw ValueError("ulid: each random half must be from 0 to 2^40 - 1")
+    }
+    return _encode(ms, 10) + _encode(random_high, 8) + _encode(random_low, 8)
+}
+
+## Why `text` is not a ULID, or `none` if it is one. Small letters are
+## read as capitals; the letters I, L, O and U are never ULID digits.
+branch problem(text: str) -> str? {
+    if len(text) != 26 {
+        return "it has {len(text)} characters; a ULID has 26"
+    }
+    plant up = text.upper()
+    for i, ch in up.chars().enumerate() {
+        if ALPHABET.find(ch) == none {
+            return "'{text.chars()[i]}' at position {i + 1} is not a Crockford base32 digit"
+        }
+    }
+    if up > MAX {
+        return "it is larger than the largest ULID (its first character is above 7)"
+    }
+    return none
+}
+
+## Is `text` a ULID (26 Crockford base32 characters, either case, at most
+## `MAX`)?
+branch is_valid(text: str) -> bool => problem(text) == none
+
+## `text` as a ULID in its usual form, in capitals. Throws a `ValueError`
+## that says why when it isn't a ULID.
+branch normalize(text: str) -> str {
+    if plant why = problem(text) {
+        throw ValueError("ulid: '{text}' is not a ULID: {why}")
+    }
+    return text.upper()
+}
+
+## The parts of a ULID: its time and its random halves. Throws a
+## `ValueError` when `text` isn't a ULID.
+branch parse(text: str) -> Parts {
+    plant up = normalize(text)
+    return Parts(_decode(up[0..10]), _decode(up[10..18]), _decode(up[18..26]))
+}
+
+## A ULID's time in milliseconds since 1970-01-01 UTC. Throws a
+## `ValueError` when `text` isn't a ULID.
+branch timestamp(text: str) -> int => _decode(normalize(text)[0..10])
+
+## A ULID's time in seconds since 1970-01-01 UTC, as `time.now()` gives,
+## for `time.format`.
+branch seconds(text: str) -> float => float(timestamp(text)) / 1000.0
+
+## -1, 0 or 1 as ULID `a` sorts before, with or after `b`, ignoring case.
+## Throws a `ValueError` when either isn't a ULID.
+branch compare(a: str, b: str) -> int {
+    plant x = normalize(a)
+    plant y = normalize(b)
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0
+}
+
+## The same 128 bits as a UUID: 36 characters, small letters. The result
+## is not a UUID of any RFC 9562 version, only the bits rewritten.
+branch to_uuid(text: str) -> str {
+    plant p = parse(text)
+    plant h = _hex(p.time, 12) + _hex(p.random_high, 10) + _hex(p.random_low, 10)
+    return "{h[0..8]}-{h[8..12]}-{h[12..16]}-{h[16..20]}-{h[20..32]}"
+}
+
+## The ULID with the same 128 bits as a UUID (any version, either case,
+## with or without hyphens or braces). Throws a `ValueError` when it isn't
+## a UUID or its first 48 bits are past `MAX_TIME` (never, for 48 bits).
+branch from_uuid(text: str) -> str {
+    if not uuid.is_valid(text) {
+        throw ValueError("ulid: '{text}' is not a UUID")
+    }
+    plant h = uuid.parse(text).replace("-", "")
+    return from_parts(_unhex(h[0..12]), _unhex(h[12..22]), _unhex(h[22..32]))
+}
+
+branch _check_time(ms: int) {
+    if ms < 0 or ms > MAX_TIME {
+        throw ValueError("ulid: the time {ms} is out of range: from 0 to {MAX_TIME} milliseconds")
+    }
+}
+
+# n written as `digits` base32 characters, most significant first.
+branch _encode(n: int, digits: int) -> str {
+    plant out = ""
+    plant rest = n
+    for _ in 0..digits {
+        out = ALPHABET[rest & 31] + out
+        rest = rest >> 5
+    }
+    return out
+}
+
+# The value of base32 text already checked by normalize.
+branch _decode(text: str) -> int {
+    plant n = 0
+    for ch in text.chars() {
+        n = (n << 5) | (ALPHABET.find(ch) ?? 0)
+    }
+    return n
+}
+
+branch _hex(n: int, digits: int) -> str => "{n:x}".pad_start(digits, "0")
+
+branch _unhex(text: str) -> int {
+    plant n = 0
+    for ch in text.lower().chars() {
+        n = (n << 4) | (_HEX.find(ch) ?? 0)
+    }
+    return n
+}
+
+# 80 random bits from uuid.v4(), the system's secure random source. A v4
+# UUID has 122 random bits: all of its 32 hex digits but the 13th (the
+# version, always 4) and two bits of the 17th (the variant). This takes
+# digits 1-12, 14-16 and 18-22: 20 hex digits, 80 bits, all random.
+branch _random_halves() -> list[int] {
+    plant h = uuid.v4().replace("-", "")
+    plant bits = h[0..12] + h[13..16] + h[17..22]
+    return [_unhex(bits[0..10]), _unhex(bits[10..20])]
+}

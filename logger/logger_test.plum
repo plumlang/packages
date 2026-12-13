@@ -1,0 +1,201 @@
+seed fs
+seed json
+seed math
+seed path
+seed test
+seed ./logger
+
+# 2026-12-13 10:00:00.250 UTC
+root T = 1797156000.25
+
+branch _fixed() -> float => T
+
+branch test_text_line() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(sink: sink, clock: _fixed)
+    log.info("server started", {"port": 8080, "host": "0.0.0.0"})
+    assert(sink.lines == ["2026-12-13T10:00:00.250Z INFO  server started port=8080 host=0.0.0.0"], "{sink.lines}")
+}
+
+branch test_levels_filter() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(level: logger.Level.Warn, sink: sink, timestamps: bad)
+    log.trace("t")
+    log.debug("d")
+    log.info("i")
+    log.warn("w")
+    log.error("e")
+    assert(sink.lines == ["WARN  w", "ERROR e"], "{sink.lines}")
+    assert(log.enabled(logger.Level.Error) and not log.enabled(logger.Level.Info))
+    log.level = logger.Level.Off
+    log.error("hidden")
+    assert(len(sink.lines) == 2)
+    assert(not log.enabled(logger.Level.Off))
+}
+
+branch test_all_level_labels() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(level: logger.Level.Trace, sink: sink, timestamps: bad)
+    log.trace("a")
+    log.debug("b")
+    log.info("c")
+    log.warn("d")
+    log.error("e")
+    assert(sink.lines == ["TRACE a", "DEBUG b", "INFO  c", "WARN  d", "ERROR e"], "{sink.lines}")
+}
+
+branch test_logfmt_quoting() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(sink: sink, timestamps: bad)
+    log.info("values", {"plain": "abc", "space": "a b", "empty": "", "quote": "say \"hi\"", "n": 1.5, "ok": good, "nothing": none, "list": [1, "x"], "map": {"k": 1}, "bad key": 1})
+    plant want = "INFO  values plain=abc space=\"a b\" empty=\"\" quote=\"say \\\"hi\\\"\" n=1.5 ok=true nothing=null list=[1,\"x\"] map=\{\"k\":1\} bad_key=1"
+    assert(sink.lines[0] == want, sink.lines[0])
+}
+
+branch test_multiline_message_stays_one_line() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(sink: sink, timestamps: bad)
+    log.warn("first\nsecond")
+    assert(sink.lines == ["WARN  first\\nsecond"])
+}
+
+branch test_json_lines() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(format: logger.Format.Json, sink: sink, clock: _fixed)
+    log.info("user login", {"user": "ada", "ms": 12, "admin": bad})
+    assert(sink.lines[0] == "\{\"time\":\"2026-12-13T10:00:00.250Z\",\"level\":\"info\",\"msg\":\"user login\",\"user\":\"ada\",\"ms\":12,\"admin\":false\}", sink.lines[0])
+    plant parsed = json.parse(sink.lines[0])
+    assert(parsed.get("user").str() == "ada")
+}
+
+branch test_json_reserved_field_names() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(format: logger.Format.Json, sink: sink, timestamps: bad)
+    log.warn("m", {"msg": "clash", "level": 1})
+    assert(sink.lines[0] == "\{\"level\":\"warn\",\"msg\":\"m\",\"fields.msg\":\"clash\",\"fields.level\":1\}", sink.lines[0])
+}
+
+branch test_with_and_named() {
+    plant sink = logger.MemorySink()
+    plant root_log = logger.Logger(sink: sink, timestamps: bad)
+    plant req = root_log.with({"request_id": "r-1"}).named("http")
+    req.info("handled", {"status": 200})
+    plant db = req.named("db")
+    db.warn("slow", {"request_id": "override"})
+    root_log.info("plain")
+    assert(sink.lines == ["INFO  [http] handled request_id=r-1 status=200", "WARN  [http.db] slow request_id=override", "INFO  plain"], "{sink.lines}")
+    assert(len(root_log.fields()) == 0, "the parent is unchanged")
+    assert(json.stringify(req.fields()) == "\{\"request_id\":\"r-1\"\}")
+    plant e = test.throws(() => {
+        root_log.with([1, 2])
+    })
+    assert(e is ValueError)
+}
+
+branch test_named_in_json() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(format: logger.Format.Json, sink: sink, timestamps: bad).named("worker")
+    log.error("failed")
+    assert(sink.lines[0] == "\{\"level\":\"error\",\"logger\":\"worker\",\"msg\":\"failed\"\}", sink.lines[0])
+}
+
+branch test_exception() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(sink: sink, timestamps: bad)
+    try {
+        int("abc")
+    } catch e {
+        log.exception("could not parse", e, {"input": "abc"})
+    }
+    assert(sink.lines[0].starts_with("ERROR could not parse error="), sink.lines[0])
+    assert(sink.lines[0].contains("error_type=ParseError input=abc"), sink.lines[0])
+}
+
+branch test_non_map_fields() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(sink: sink, timestamps: bad)
+    log.info("list", [1, 2])
+    log.info("none")
+    assert(sink.lines == ["INFO  list fields=[1,2]", "INFO  none"], "{sink.lines}")
+}
+
+branch test_nan_field_does_not_throw() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(sink: sink, timestamps: bad, format: logger.Format.Json)
+    log.info("x", {"v": math.INF - math.INF})
+    assert(sink.lines[0] == "\{\"level\":\"info\",\"msg\":\"x\",\"v\":\"nan\"\}", sink.lines[0])
+    log.format = logger.Format.Text
+    log.info("y", {"v": [math.INF]})
+    assert(sink.lines[1] == "INFO  y v=[\"inf\"]", sink.lines[1])
+}
+
+branch test_file_sink() {
+    plant file = path.join([fs.temp_dir(), "plum-logger-test.log"])
+    if fs.exists(file) {
+        fs.remove(file)
+    }
+    plant log = logger.to_file(file)
+    log.clock = _fixed
+    log.info("one", {"n": 1})
+    log.debug("skipped")
+    log.warn("two")
+    plant text = fs.read(file)
+    fs.remove(file)
+    assert(text == "\{\"time\":\"2026-12-13T10:00:00.250Z\",\"level\":\"info\",\"msg\":\"one\",\"n\":1\}\n\{\"time\":\"2026-12-13T10:00:00.250Z\",\"level\":\"warn\",\"msg\":\"two\"\}\n", text)
+}
+
+branch test_multi_and_memory_limit() {
+    plant a = logger.MemorySink(limit: 2)
+    plant b = logger.MemorySink()
+    plant log = logger.Logger(sink: logger.MultiSink([a, b]), timestamps: bad)
+    for i in 0..3 {
+        log.info("m{i}")
+    }
+    assert(a.lines == ["INFO  m1", "INFO  m2"])
+    assert(len(b.lines) == 3)
+    b.clear()
+    assert(len(b.lines) == 0)
+}
+
+branch test_parse_level() {
+    assert(logger.parse_level("DEBUG") == logger.Level.Debug)
+    assert(logger.parse_level(" warning ") == logger.Level.Warn)
+    assert(logger.parse_level("err") == logger.Level.Error)
+    assert(logger.parse_level("off") == logger.Level.Off)
+    plant e = test.throws(() => {
+        logger.parse_level("loud")
+    })
+    assert(e is ValueError and e.message.contains("loud"))
+    assert(logger.level_name(logger.Level.Warn) == "warn")
+    assert(logger.level_rank(logger.Level.Trace) < logger.level_rank(logger.Level.Error))
+}
+
+branch test_format_time() {
+    assert(logger.format_time(0.0) == "1970-01-01T00:00:00.000Z")
+    assert(logger.format_time(T) == "2026-12-13T10:00:00.250Z")
+    assert(logger.format_time(1.999) == "1970-01-01T00:00:01.999Z")
+    assert(logger.format_time(-0.5) == "1969-12-31T23:59:59.500Z")
+    assert(not logger.format_time(T, utc: bad).ends_with("Z"))
+}
+
+branch test_color() {
+    plant sink = logger.MemorySink()
+    plant log = logger.Logger(sink: sink, timestamps: bad, color: good)
+    log.error("red")
+    assert(sink.lines[0] == "\u{1b}[31mERROR\u{1b}[0m red", sink.lines[0])
+}
+
+tree Upper : logger.Sink {
+    lines: list[str] = []
+
+    branch write(line: str) {
+        self.lines.push(line.upper())
+    }
+}
+
+branch test_custom_sink() {
+    plant s = Upper()
+    plant log = logger.Logger(sink: s, timestamps: bad)
+    log.info("hi")
+    assert(s.lines == ["INFO  HI"])
+}

@@ -18,8 +18,10 @@ plum add slugify
 | [base32](base32/) | Base32 encoding (RFC 4648): the standard and extended hex alphabets, and Crockford's for bytes and numbers. |
 | [base58](base58/) | Base58 and Base58Check encoding in the Bitcoin, Flickr and Ripple alphabets. |
 | [colour](colour/) | Colours: hex, RGB, HSL and HSV, CSS colour strings and the 148 named colours, lighten, mix and invert, WCAG contrast ratios. |
+| [config](config/) | Layered configuration: defaults, then a TOML or JSON file, then environment variables with a prefix; typed getters with clear missing-key and wrong-type errors. |
 | [cookies](cookies/) | HTTP cookies for `net.http`: read the `Cookie` header, write `Set-Cookie` with every attribute, parse `Set-Cookie`, and sign values with HMAC-SHA256. |
 | [cors](cors/) | Cross-origin resource sharing (CORS) middleware for `net.http`: allowed origins with wildcards, preflight requests, credentials, exposed headers and max age. |
+| [cron](cron/) | Cron expressions: parse the five fields (ranges, steps, lists, names, macros) and find the next run times, in UTC or a fixed offset. |
 | [events](events/) | An event emitter: `on`, `once`, `off`, `on_any` and `emit` with plain-data payloads, error collection, and safe changes during an emit. |
 | [expect](expect/) | Fluent assertions for `plum test`: equal, contains, close to, throws, matches a regex, with messages that show where values differ. |
 | [figlet](figlet/) | ASCII-art banners: two built-in fonts covering all printable ASCII, and FIGlet .flf fonts with full width, kerning and smushing like the figlet program. |
@@ -34,6 +36,7 @@ plum add slugify
 | [inflect](inflect/) | English inflection: plurals and singulars of nouns, a/an, ordinals (21st, twenty-first), numbers in words, and camelCase, snake_case, kebab-case and Title Case conversions. |
 | [jsonpath](jsonpath/) | JSONPath (RFC 9535) queries over Json values: names, indexes, slices, wildcards, descendants, filters with comparisons and length/count/value, and normalized paths. |
 | [jsonschema](jsonschema/) | Validate Json values against JSON Schema (drafts 4 to 2020-12: types, properties, items, enum, bounds, combinators, local $ref), with JSON-pointer error paths. |
+| [logger](logger/) | Structured logging: levels, fields, child loggers, text (logfmt) or JSON lines, to standard error, a file, memory or a sink of your own. |
 | [lorem](lorem/) | Lorem ipsum placeholder text: words, sentences, paragraphs, titles and text of a given length, the same for the same variant on every run and machine. |
 | [lru-cache](lru-cache/) | A bounded least-recently-used cache from str keys to Json values, with constant-time operations and hit, miss and eviction counts. |
 | [matrix](matrix/) | Dense float matrices and vectors: arithmetic, transpose, determinant, inverse, rank, powers and solving linear systems with partial pivoting. |
@@ -49,6 +52,7 @@ plum add slugify
 | [static-files](static-files/) | Serve a folder over `net.http` safely: no path traversal or dotfiles, content types, `ETag` and 304, Range requests, `Cache-Control`, `index.html` and single-page-app fallback. |
 | [table](table/) | Render rows as aligned text tables: box-drawing, ASCII and Markdown borders, per-column alignment, wrapping to a width, colour-aware. |
 | [trie](trie/) | A prefix tree of words: insert, lookup, remove, prefix search, counting and weighted autocomplete. |
+| [ulid](ulid/) | ULIDs: sortable 128-bit identifiers in Crockford base32, with secure randomness, a monotonic generator, parsing, timestamps and UUID conversion. |
 | [validate](validate/) | Check emails, URLs, IPv4 and IPv6 addresses, host names, UUIDs and ISO 8601 dates and times, with the reason when one is wrong. |
 
 Each one is listed at `https://plum.elixpo.com/packages/NAME/` once
