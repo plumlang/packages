@@ -1,0 +1,274 @@
+## base32: bytes as Base32 text and back (RFC 4648), in the standard
+## alphabet, the "extended hex" alphabet, and Douglas Crockford's.
+##
+## ```plum
+## seed base32
+## drop(base32.encode("foobar"))          # MZXW6YTBOI======
+## drop(base32.decode("MZXW6YTBOI"))      # foobar
+## drop(base32.encode_crockford_int(1234)) # 16J
+## ```
+##
+## Data is a `str` of bytes, as for the standard `base64` and `hex`
+## modules: any bytes, not only UTF-8 (`hex.decode("00ff")` makes two).
+
+seed hex
+
+## The RFC 4648 section 6 alphabet.
+root ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+## The RFC 4648 section 7 "extended hex" alphabet, which sorts like the data.
+root HEX_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+
+## Douglas Crockford's alphabet: no I, L, O or U.
+root CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+root _CHECK_SYMBOLS = "*~$=U"
+root _HEX_DIGITS = "0123456789abcdef"
+
+# ---- bytes ----------------------------------------------------------------
+
+branch _bytes(data: str) -> list[int] {
+    plant digits = hex.encode(data).chars()
+    plant out: list[int] = []
+    plant i = 0
+    while i < len(digits) {
+        plant high = _HEX_DIGITS.find(digits[i]) ?? 0
+        plant low = _HEX_DIGITS.find(digits[i + 1]) ?? 0
+        out.push(high * 16 + low)
+        i += 2
+    }
+    return out
+}
+
+branch _from_bytes(values: list[int]) -> str {
+    plant digits = _HEX_DIGITS.chars()
+    plant parts: list[str] = []
+    for v in values {
+        parts.push(digits[v >> 4] + digits[v & 15])
+    }
+    return hex.decode(parts.join(""))
+}
+
+# ---- the shared encoder and decoder ----------------------------------------
+
+branch _encode(data: str, alphabet: str, padding: bool) -> str {
+    plant symbols = alphabet.chars()
+    plant out: list[str] = []
+    plant buffer = 0
+    plant bits = 0
+    for b in _bytes(data) {
+        buffer = (buffer << 8) | b
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            out.push(symbols[(buffer >> bits) & 31])
+        }
+        buffer = buffer & ((1 << bits) - 1)
+    }
+    if bits > 0 {
+        out.push(symbols[(buffer << (5 - bits)) & 31])
+    }
+    if padding {
+        while len(out) % 8 != 0 {
+            out.push("=")
+        }
+    }
+    return out.join("")
+}
+
+# The value of one symbol in the alphabet, either case, or -1.
+branch _value(ch: str, alphabet: str) -> int => alphabet.find(ch.upper()) ?? -1
+
+# Bytes from the values of the symbols (each 0 to 31). `where` names the
+# function in errors; `count` is how many symbols there were (for errors).
+branch _decode_values(values: list[int], where: str) -> str {
+    plant n = len(values)
+    plant rest = n % 8
+    if rest == 1 or rest == 3 or rest == 6 {
+        throw ValueError("{where}: {n} symbols can't be Base32: a group of 8 ends after 2, 4, 5 or 7")
+    }
+    plant out: list[int] = []
+    plant buffer = 0
+    plant bits = 0
+    for v in values {
+        buffer = (buffer << 5) | v
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            out.push((buffer >> bits) & 255)
+            buffer = buffer & ((1 << bits) - 1)
+        }
+    }
+    if buffer != 0 {
+        throw ValueError("{where}: the last symbol has bits set past the end of the data: the text wasn't made by an encoder")
+    }
+    return _from_bytes(out)
+}
+
+branch _decode(text: str, alphabet: str, where: str) -> str {
+    plant chars = text.chars()
+    plant end = len(chars)
+    while end > 0 and chars[end - 1] == "=" {
+        end -= 1
+    }
+    plant pads = len(chars) - end
+    if pads > 0 {
+        if len(chars) % 8 != 0 {
+            throw ValueError("{where}: padded text must be a multiple of 8 characters long, not {len(chars)}")
+        }
+        plant expected = match end % 8 {
+            2 => 6
+            4 => 4
+            5 => 3
+            7 => 1
+            else => -1
+        }
+        if pads != expected {
+            throw ValueError("{where}: wrong padding: {pads} '=' after {end % 8} symbols in the last group")
+        }
+    }
+    plant values: list[int] = []
+    for i in 0..end {
+        plant v = _value(chars[i], alphabet)
+        if v < 0 {
+            throw ValueError("{where}: '{chars[i]}' at position {i + 1} is not a Base32 symbol")
+        }
+        values.push(v)
+    }
+    return _decode_values(values, where)
+}
+
+# ---- RFC 4648 ----------------------------------------------------------------
+
+## The bytes of `data` as Base32 in the standard alphabet (RFC 4648
+## section 6), padded with `=` to a multiple of 8 unless `padding` is bad.
+branch encode(data: str, padding: bool = good) -> str => _encode(data, ALPHABET, padding)
+
+## Standard Base32 back to bytes. Small letters are read as capitals, and
+## the `=` padding may be left out, but if it's there it must be right.
+## Throws a `ValueError` naming the position of a character outside the
+## alphabet, a length no encoder makes, or set bits after the data.
+branch decode(text: str) -> str => _decode(text, ALPHABET, "base32.decode")
+
+## Would `decode` accept `text`?
+branch is_valid(text: str) -> bool {
+    try {
+        decode(text)
+    } catch e: ValueError {
+        return bad
+    }
+    return good
+}
+
+## The bytes of `data` as Base32 in the "extended hex" alphabet
+## (RFC 4648 section 7, `0-9A-V`), which keeps the bytes' sort order.
+branch encode_hex(data: str, padding: bool = good) -> str => _encode(data, HEX_ALPHABET, padding)
+
+## Extended hex Base32 back to bytes, read as `decode` reads its alphabet.
+branch decode_hex(text: str) -> str => _decode(text, HEX_ALPHABET, "base32.decode_hex")
+
+# ---- Crockford -----------------------------------------------------------------
+
+# The value of one Crockford symbol, or -1: either case, with I and L read
+# as 1 and O as 0.
+branch _crockford_value(ch: str) -> int {
+    plant up = ch.upper()
+    if up == "O" {
+        return 0
+    }
+    if up == "I" or up == "L" {
+        return 1
+    }
+    return CROCKFORD_ALPHABET.find(up) ?? -1
+}
+
+branch _crockford_values(text: str, where: str) -> list[int] {
+    plant values: list[int] = []
+    for i, ch in text.chars().enumerate() {
+        if ch == "-" {
+            continue
+        }
+        plant v = _crockford_value(ch)
+        if v < 0 {
+            throw ValueError("{where}: '{ch}' at position {i + 1} is not a Crockford Base32 symbol")
+        }
+        values.push(v)
+    }
+    return values
+}
+
+## The bytes of `data` in Crockford's Base32 (capitals, no padding), read
+## as one long bit string from the first byte, as RFC 4648 reads it.
+branch encode_crockford(data: str) -> str => _encode(data, CROCKFORD_ALPHABET, bad)
+
+## Crockford Base32 back to bytes. Either case; `I` and `L` are read as
+## `1`, `O` as `0`, and hyphens are ignored. `ValueError` as for `decode`.
+branch decode_crockford(text: str) -> str {
+    plant where = "base32.decode_crockford"
+    return _decode_values(_crockford_values(text, where), where)
+}
+
+## A number of 0 or more in Crockford's Base32, as its specification writes
+## numbers: the most significant symbol first, no leading zeros
+## (`encode_crockford_int(1234)` is `16J`). With `checksum`, a check symbol
+## (the number modulo 37) is added at the end.
+branch encode_crockford_int(n: int, checksum: bool = bad) -> str {
+    if n < 0 {
+        throw ValueError("base32.encode_crockford_int: {n} is negative")
+    }
+    plant symbols = CROCKFORD_ALPHABET.chars()
+    plant digits: list[str] = []
+    plant rest = n
+    while rest > 0 or len(digits) == 0 {
+        digits.insert(0, symbols[rest % 32])
+        rest = rest // 32
+    }
+    if checksum {
+        plant check = n % 37
+        if check < 32 {
+            digits.push(symbols[check])
+        } else {
+            digits.push(_CHECK_SYMBOLS.chars()[check - 32])
+        }
+    }
+    return digits.join("")
+}
+
+## The number a Crockford Base32 string writes, read as `decode_crockford`
+## reads symbols. With `checksum`, the last symbol is a check symbol
+## (`*~$=U` allowed) and a wrong one throws a `ValueError`. Throws an
+## `OverflowError` past the largest int, and a `ValueError` when empty.
+branch decode_crockford_int(text: str, checksum: bool = bad) -> int {
+    plant where = "base32.decode_crockford_int"
+    plant body = text
+    plant check = -1
+    if checksum {
+        plant chars = text.chars()
+        if len(chars) < 2 {
+            throw ValueError("{where}: '{text}' is too short to have a check symbol")
+        }
+        plant last = chars[len(chars) - 1].upper()
+        check = _CHECK_SYMBOLS.find(last) ?? -1
+        if check >= 0 {
+            check += 32
+        } else {
+            check = _crockford_value(last)
+        }
+        if check < 0 {
+            throw ValueError("{where}: '{last}' is not a check symbol")
+        }
+        body = chars[0..len(chars) - 1].join("")
+    }
+    plant values = _crockford_values(body, where)
+    if len(values) == 0 {
+        throw ValueError("{where}: there are no symbols")
+    }
+    plant n = 0
+    for v in values {
+        n = n * 32 + v
+    }
+    if checksum and n % 37 != check {
+        throw ValueError("{where}: the check symbol doesn't match: '{text}' is mistyped")
+    }
+    return n
+}

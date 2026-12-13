@@ -1,0 +1,380 @@
+## lorem: placeholder text that is the same every time.
+##
+## Lorem ipsum words, sentences and paragraphs from a small random number
+## generator of its own, so the same `variant` always gives the same
+## text, on every machine and every run: good for tests, fixtures and
+## screenshots.
+##
+## ```plum
+## seed lorem
+## drop(lorem.sentence())                 # the same sentence every time
+## drop(lorem.words(3, variant: 7))       # three words, variant 7
+## plant g = lorem.Generator(42)          # a stream of text
+## drop(g.paragraph())
+## ```
+
+## The classic opening, from Cicero by way of a 1500s typesetter.
+root CLASSIC = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."
+
+## The words the text is made of.
+root WORDS = [
+    "lorem",
+    "ipsum",
+    "dolor",
+    "sit",
+    "amet",
+    "consectetur",
+    "adipiscing",
+    "elit",
+    "sed",
+    "do",
+    "eiusmod",
+    "tempor",
+    "incididunt",
+    "ut",
+    "labore",
+    "et",
+    "dolore",
+    "magna",
+    "aliqua",
+    "enim",
+    "ad",
+    "minim",
+    "veniam",
+    "quis",
+    "nostrud",
+    "exercitation",
+    "ullamco",
+    "laboris",
+    "nisi",
+    "aliquip",
+    "ex",
+    "ea",
+    "commodo",
+    "consequat",
+    "duis",
+    "aute",
+    "irure",
+    "in",
+    "reprehenderit",
+    "voluptate",
+    "velit",
+    "esse",
+    "cillum",
+    "eu",
+    "fugiat",
+    "nulla",
+    "pariatur",
+    "excepteur",
+    "sint",
+    "occaecat",
+    "cupidatat",
+    "non",
+    "proident",
+    "sunt",
+    "culpa",
+    "qui",
+    "officia",
+    "deserunt",
+    "mollit",
+    "anim",
+    "id",
+    "est",
+    "laborum",
+    "a",
+    "ac",
+    "accumsan",
+    "aenean",
+    "aliquam",
+    "ante",
+    "arcu",
+    "at",
+    "auctor",
+    "augue",
+    "bibendum",
+    "blandit",
+    "condimentum",
+    "congue",
+    "convallis",
+    "cras",
+    "cursus",
+    "dapibus",
+    "diam",
+    "dictum",
+    "dignissim",
+    "donec",
+    "dui",
+    "egestas",
+    "eget",
+    "eleifend",
+    "elementum",
+    "erat",
+    "eros",
+    "etiam",
+    "facilisis",
+    "fames",
+    "faucibus",
+    "felis",
+    "fermentum",
+    "feugiat",
+    "fringilla",
+    "gravida",
+    "habitant",
+    "hac",
+    "hendrerit",
+    "iaculis",
+    "imperdiet",
+    "integer",
+    "interdum",
+    "justo",
+    "lacinia",
+    "lacus",
+    "laoreet",
+    "lectus",
+    "leo",
+    "libero",
+    "ligula",
+    "lobortis",
+    "luctus",
+    "maecenas",
+    "massa",
+    "mattis",
+    "mauris",
+    "metus",
+    "mi",
+    "morbi",
+    "nam",
+    "nec",
+    "neque",
+    "nibh",
+    "nisl",
+    "nunc",
+    "odio",
+    "orci",
+    "ornare",
+    "pellentesque",
+    "pharetra",
+    "placerat",
+    "porta",
+    "porttitor",
+    "posuere",
+    "praesent",
+    "pretium",
+    "proin",
+    "pulvinar",
+    "purus",
+    "quam",
+    "quisque",
+    "rhoncus",
+    "risus",
+    "rutrum",
+    "sagittis",
+    "sapien",
+    "scelerisque",
+    "semper",
+    "senectus",
+    "sociis",
+    "sodales",
+    "sollicitudin",
+    "suscipit",
+    "suspendisse",
+    "tellus",
+    "tempus",
+    "tincidunt",
+    "tortor",
+    "tristique",
+    "turpis",
+    "ullamcorper",
+    "ultrices",
+    "ultricies",
+    "urna",
+    "varius",
+    "vehicula",
+    "vel",
+    "vestibulum",
+    "vitae",
+    "vivamus",
+    "viverra",
+    "volutpat",
+    "vulputate",
+]
+
+# Park and Miller's minimal standard generator: x = x * 48271 mod (2^31 - 1).
+# It never overflows a 64-bit int, and gives the same numbers everywhere.
+root _MODULUS = 2147483647
+root _MULTIPLIER = 48271
+
+## A source of placeholder text. Two generators made with the same
+## `variant` give the same text, call for call.
+tree Generator {
+    ## The variant it was made with.
+    variant: int
+    _state: int = 1
+
+    ## A generator for `variant` (any int; 0 is fine).
+    branch init(variant: int = 0) {
+        self.variant = variant
+        plant s = variant % (_MODULUS - 1)
+        if s < 0 {
+            s += _MODULUS - 1
+        }
+        self._state = s + 1
+        # stir, so nearby variants start far apart
+        for _i in 0..4 {
+            self._next()
+        }
+    }
+
+    branch _next() -> int {
+        self._state = self._state * _MULTIPLIER % _MODULUS
+        return self._state
+    }
+
+    ## A whole number from `low` to `high`, both included. Throws a
+    ## `ValueError` when `high` is below `low`.
+    branch number(low: int, high: int) -> int {
+        if high < low {
+            throw ValueError("lorem: number({low}, {high}): high is below low")
+        }
+        return low + self._next() % (high - low + 1)
+    }
+
+    ## One word, in small letters.
+    branch word() -> str => WORDS[self.number(0, len(WORDS) - 1)]
+
+    ## `count` words separated by spaces, in small letters, no word twice
+    ## in a row. `count` must not be negative.
+    branch words(count: int) -> str {
+        _check_count("words", count)
+        plant out: list[str] = []
+        while len(out) < count {
+            plant w = self.word()
+            if len(out) == 0 or out[len(out) - 1] != w {
+                out.push(w)
+            }
+        }
+        return out.join(" ")
+    }
+
+    ## A sentence of `min_words` to `max_words` words, starting with a
+    ## capital and ending with a full stop, with a comma now and then.
+    branch sentence(min_words: int = 6, max_words: int = 14) -> str {
+        if min_words < 1 or max_words < min_words {
+            throw ValueError("lorem: sentence needs 1 <= min_words <= max_words, got {min_words} and {max_words}")
+        }
+        plant n = self.number(min_words, max_words)
+        plant parts = self.words(n).split(" ")
+        if n >= 8 {
+            plant at = self.number(2, n - 4)
+            parts[at] = parts[at] + ","
+        }
+        return _capitalize(parts.join(" ")) + "."
+    }
+
+    ## `count` sentences, separated by spaces.
+    branch sentences(count: int) -> str {
+        _check_count("sentences", count)
+        plant out: list[str] = []
+        for _i in 0..count {
+            out.push(self.sentence())
+        }
+        return out.join(" ")
+    }
+
+    ## A paragraph of `min_sentences` to `max_sentences` sentences.
+    branch paragraph(min_sentences: int = 3, max_sentences: int = 6) -> str {
+        if min_sentences < 1 or max_sentences < min_sentences {
+            throw ValueError("lorem: paragraph needs 1 <= min_sentences <= max_sentences, got {min_sentences} and {max_sentences}")
+        }
+        return self.sentences(self.number(min_sentences, max_sentences))
+    }
+
+    ## `count` paragraphs. With `classic` good, the first one starts with
+    ## "Lorem ipsum dolor sit amet...".
+    branch paragraphs(count: int, classic: bool = bad) -> list[str] {
+        _check_count("paragraphs", count)
+        plant out: list[str] = []
+        for i in 0..count {
+            plant p = self.paragraph()
+            if i == 0 and classic {
+                p = CLASSIC + " " + p
+            }
+            out.push(p)
+        }
+        return out
+    }
+
+    ## A title of `count` words, each starting with a capital.
+    branch title(count: int = 4) -> str {
+        return self.words(count).split(" ").map((w) => _capitalize(w)).join(" ")
+    }
+
+    ## Text of at most `length` characters: whole sentences, and the last
+    ## one cut at a word and ended with a full stop. `length` must not be
+    ## negative; a length below 2 gives "".
+    branch text(length: int) -> str {
+        _check_count("text", length)
+        plant out = ""
+        while len(out) < length {
+            plant next = if out == "" { self.sentence() } else { out + " " + self.sentence() }
+            if len(next) <= length {
+                out = next
+                continue
+            }
+            # cut the last sentence at a word that fits
+            plant words = next.split(" ")
+            plant cut = ""
+            for w in words {
+                plant candidate = if cut == "" { w } else { cut + " " + w }
+                if len(candidate) + 1 > length {
+                    break
+                }
+                cut = candidate
+            }
+            if cut == "" or len(cut) <= len(out) {
+                return out
+            }
+            while cut.ends_with(",") or cut.ends_with(".") {
+                cut = cut[0..len(cut) - 1]
+            }
+            return cut + "."
+        }
+        return out
+    }
+}
+
+branch _check_count(what: str, count: int) {
+    if count < 0 {
+        throw ValueError("lorem: {what}({count}): the count must not be negative")
+    }
+}
+
+branch _capitalize(text: str) -> str {
+    if text == "" {
+        return text
+    }
+    return text[0].upper() + text[1..len(text)]
+}
+
+## `count` words for `variant` (see `Generator.words`).
+branch words(count: int, variant: int = 0) -> str => Generator(variant).words(count)
+
+## A sentence for `variant` (see `Generator.sentence`).
+branch sentence(variant: int = 0) -> str => Generator(variant).sentence()
+
+## `count` sentences for `variant`.
+branch sentences(count: int, variant: int = 0) -> str => Generator(variant).sentences(count)
+
+## A paragraph for `variant` (see `Generator.paragraph`).
+branch paragraph(variant: int = 0) -> str => Generator(variant).paragraph()
+
+## `count` paragraphs for `variant`; with `classic` good (the default)
+## the first starts with "Lorem ipsum dolor sit amet...".
+branch paragraphs(count: int, variant: int = 0, classic: bool = good) -> list[str] => Generator(variant).paragraphs(count, classic: classic)
+
+## A title of `count` capitalized words for `variant`.
+branch title(count: int = 4, variant: int = 0) -> str => Generator(variant).title(count)
+
+## Text of at most `length` characters for `variant` (see
+## `Generator.text`).
+branch text(length: int, variant: int = 0) -> str => Generator(variant).text(length)

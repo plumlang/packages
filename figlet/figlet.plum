@@ -1,0 +1,417 @@
+## figlet: big letters made of small ones, for banners in a terminal.
+##
+## Two built-in fonts drawn for this package ("standard" in `#` and
+## "block" in `█`), and FIGlet font files (`.flf`) read with
+## `parse_font`, rendered with full width, kerning or smushing like the
+## `figlet` program.
+##
+## ```plum
+## seed figlet
+## drop(figlet.render("Hi!"))
+## ```
+
+seed utf8
+seed ./pixels
+
+## A FIGlet font: its glyphs, and how they go together.
+tree Font {
+    ## The font's name.
+    name: str
+    ## How many rows every glyph has.
+    height: int
+    ## The character that is drawn as a space but stops smushing.
+    hardblank: str
+    ## How glyphs go together unless `render` says otherwise: "full",
+    ## "fit" or "smush".
+    layout: str
+    ## The FIGlet smushing rules in use (1 equal, 2 underscore,
+    ## 4 hierarchy, 8 opposite pair, 16 big X, 32 hardblank, added
+    ## together); 0 means universal smushing.
+    rules: int
+    ## The rows of each character's glyph.
+    glyphs: map[str, list[str]] = {:}
+
+    ## Has the font a glyph for the character `ch`?
+    branch has(ch: str) -> bool => ch in self.glyphs
+
+    ## `text` in this font; see the module's `render` for `layout` and
+    ## `width`.
+    branch render(text: str, layout: str = "", width: int = 0) -> str => _render_font(self, text, layout, width)
+}
+
+## The names of the built-in fonts.
+branch fonts() -> list[str] => ["standard", "block"]
+
+## The built-in font called `name` ("standard" or "block"). Throws a
+## `ValueError` for any other name.
+branch font(name: str) -> Font {
+    plant ink = match name {
+        "standard" => "#"
+        "block" => "█"
+        else => ""
+    }
+    if ink == "" {
+        throw ValueError("figlet: there is no built-in font '{name}'; the fonts are {fonts().join(", ")}")
+    }
+    plant f = Font(name, 6, "$", "full", 0)
+    for ch, rows in pixels.glyphs() {
+        plant glyph: list[str] = []
+        for row in rows.split("/") {
+            # one column of paper after each glyph
+            glyph.push(row.replace(".", " ").replace("#", ink) + " ")
+        }
+        f.glyphs[ch] = glyph
+    }
+    return f
+}
+
+## `text` as a banner in a built-in font (see `font`). Each line of
+## `text` becomes a banner of its own, one under the other. `layout` is
+## "full" (every glyph at its full width), "fit" (glyphs moved together
+## until they touch), "smush" (moved one column further, where the
+## characters that meet can be merged) or "" for the font's own. With a
+## `width` above 0, words that would make a line wider than `width`
+## columns go on to the next banner. Characters the font has no glyph for
+## are left out. Lines end without trailing spaces.
+branch render(text: str, font_name: str = "standard", layout: str = "", width: int = 0) -> str => _render_font(font(font_name), text, layout, width)
+
+# --- reading .flf files ---------------------------------------------------
+
+root _DEUTSCH = [196, 214, 220, 228, 246, 252, 223]
+
+branch _strip_endmarks(line: str) -> str {
+    plant s = line.trim_end()
+    if s == "" {
+        return s
+    }
+    plant mark = s[len(s) - 1]
+    while s != "" and s.ends_with(mark) {
+        s = s[0..len(s) - 1]
+    }
+    return s
+}
+
+branch _digits(text: str, base: int) -> int? {
+    if text == "" {
+        return none
+    }
+    plant value = 0
+    for ch in text.lower().chars() {
+        plant d = "0123456789abcdef".find(ch) ?? 99
+        if d >= base or value > 0x10FFFFFF {
+            return none
+        }
+        value = value * base + d
+    }
+    return value
+}
+
+branch _parse_code(text: str) -> int? {
+    plant t = text
+    plant negative = bad
+    if t.starts_with("-") {
+        negative = good
+        t = t[1..len(t)]
+    }
+    plant value: int? = none
+    if t.starts_with("0x") or t.starts_with("0X") {
+        value = _digits(t[2..len(t)], 16)
+    } else if t.starts_with("0") and len(t) > 1 {
+        value = _digits(t[1..len(t)], 8)
+    } else {
+        value = _digits(t, 10)
+    }
+    if plant v = value {
+        return if negative { -v } else { v }
+    }
+    return none
+}
+
+## A font read from the text of a FIGlet font file (`.flf`, format
+## flf2a): every glyph for the printable ASCII characters, the seven
+## German characters if they are there, and code-tagged characters with
+## a code from 0 to 0x10FFFF. Throws a `ValueError` that says where, when
+## the text isn't such a file.
+branch parse_font(text: str, name: str = "font") -> Font {
+    plant lines = text.replace("\r\n", "\n").split("\n")
+    while len(lines) > 1 and lines[len(lines) - 1].trim() == "" {
+        lines.pop()
+    }
+    plant header = lines[0].split(" ").filter((p) => p != "")
+    if len(header) < 6 or not header[0].starts_with("flf2a") or len(header[0]) < 6 {
+        throw ValueError("figlet.parse_font: line 1 is not a FIGlet header (flf2a$ height baseline max_length old_layout comment_lines ...)")
+    }
+    plant hardblank = header[0].chars()[5]
+    plant numbers: list[int] = []
+    for i in 1..len(header) {
+        if plant n = _parse_code(header[i]) {
+            numbers.push(n)
+        } else {
+            throw ValueError("figlet.parse_font: line 1: '{header[i]}' is not a number")
+        }
+    }
+    plant height = numbers[0]
+    plant old_layout = numbers[3]
+    plant comments = numbers[4]
+    if height < 1 {
+        throw ValueError("figlet.parse_font: line 1: the height must be at least 1, not {height}")
+    }
+    plant layout = "smush"
+    plant rules = 0
+    if len(numbers) >= 7 {
+        plant full = numbers[6]
+        rules = full % 64
+        if full & 128 != 0 {
+            layout = "smush"
+        } else if full & 64 != 0 {
+            layout = "fit"
+        } else {
+            layout = "full"
+        }
+    } else if old_layout < 0 {
+        layout = "full"
+    } else if old_layout == 0 {
+        layout = "fit"
+    } else {
+        rules = old_layout % 64
+    }
+    plant f = Font(name, height, hardblank, layout, rules)
+    plant at = 1 + comments
+    branch read_glyph(start: int, what: str) -> list[str] {
+        if start + height > len(lines) {
+            throw ValueError("figlet.parse_font: the file ends inside the glyph for {what} (line {start + 1})")
+        }
+        plant rows: list[str] = []
+        for k in 0..height {
+            rows.push(_strip_endmarks(lines[start + k]))
+        }
+        return rows
+    }
+    for code in 32..127 {
+        f.glyphs[utf8.char(code)] = read_glyph(at, "'{utf8.char(code)}'")
+        at += height
+    }
+    for code in _DEUTSCH {
+        if at + height > len(lines) or lines[at].trim() == "" {
+            return f
+        }
+        f.glyphs[utf8.char(code)] = read_glyph(at, "character {code}")
+        at += height
+    }
+    while at < len(lines) and lines[at].trim() != "" {
+        plant tag = lines[at].trim().split(" ")[0]
+        plant code = _parse_code(tag)
+        if code == none {
+            throw ValueError("figlet.parse_font: line {at + 1}: '{tag}' is not a character code")
+        }
+        plant glyph = read_glyph(at + 1, "character {tag}")
+        plant c = code ?? -1
+        if c >= 0 and c <= 0x10FFFF and (c < 0xD800 or c > 0xDFFF) {
+            f.glyphs[utf8.char(c)] = glyph
+        }
+        at += height + 1
+    }
+    return f
+}
+
+# --- putting glyphs together ---------------------------------------------------
+
+branch _class(ch: str) -> int => match ch {
+    "|" => 1
+    "/", "\\" => 2
+    "[", "]" => 3
+    "\{", "\}" => 4
+    "(", ")" => 5
+    "<", ">" => 6
+    else => 0
+}
+
+# the character that `left` and `right` merge into, or "" if they can't
+branch _smush(left: str, right: str, f: Font, left_width: int, right_width: int) -> str {
+    if left == " " {
+        return right
+    }
+    if right == " " {
+        return left
+    }
+    if left_width < 2 or right_width < 2 {
+        return ""
+    }
+    plant hb = f.hardblank
+    plant r = f.rules
+    if r == 0 {
+        if left == hb {
+            return right
+        }
+        if right == hb {
+            return left
+        }
+        return right
+    }
+    if left == hb or right == hb {
+        if r & 32 != 0 and left == hb and right == hb {
+            return hb
+        }
+        return ""
+    }
+    if r & 1 != 0 and left == right {
+        return left
+    }
+    if r & 2 != 0 {
+        plant borders = "|/\\[]\{\}()<>"
+        if left == "_" and borders.contains(right) {
+            return right
+        }
+        if right == "_" and borders.contains(left) {
+            return left
+        }
+    }
+    if r & 4 != 0 {
+        plant a = _class(left)
+        plant b = _class(right)
+        if a > 0 and b > 0 and a != b {
+            return if a > b { left } else { right }
+        }
+    }
+    if r & 8 != 0 {
+        plant pair = left + right
+        if pair == "[]" or pair == "][" or pair == "\{\}" or pair == "\}\{" or pair == "()" or pair == ")(" {
+            return "|"
+        }
+    }
+    if r & 16 != 0 {
+        if left == "/" and right == "\\" {
+            return "|"
+        }
+        if left == "\\" and right == "/" {
+            return "Y"
+        }
+        if left == ">" and right == "<" {
+            return "X"
+        }
+    }
+    return ""
+}
+
+# how many columns the glyph can move left over the output
+branch _overlap(out: list[list[str]], out_width: int, glyph: list[list[str]], glyph_width: int, prev_width: int, f: Font, layout: str) -> int {
+    if layout == "full" {
+        return 0
+    }
+    plant best = glyph_width
+    for row in 0..f.height {
+        plant line = out[row]
+        plant g = glyph[row]
+        plant last = out_width - 1
+        while last >= 0 and line[last] == " " {
+            last -= 1
+        }
+        plant first = 0
+        while first < glyph_width and g[first] == " " {
+            first += 1
+        }
+        plant amount = first + out_width - 1 - last
+        if last >= 0 and first < glyph_width and layout == "smush" {
+            if _smush(line[last], g[first], f, prev_width, glyph_width) != "" {
+                amount += 1
+            }
+        } else if last < 0 or first >= glyph_width {
+            amount = first + out_width - 1 - last
+        }
+        if amount < best {
+            best = amount
+        }
+    }
+    return best
+}
+
+branch _render_line(f: Font, text: str, layout: str) -> list[str] {
+    plant out: list[list[str]] = []
+    for _r in 0..f.height {
+        plant empty: list[str] = []
+        out.push(empty)
+    }
+    plant out_width = 0
+    plant prev_width = 0
+    for ch in text.replace("\t", " ").chars() {
+        plant rows = f.glyphs.get(ch)
+        if rows == none {
+            continue
+        }
+        plant glyph = (rows ?? []).map((r) => r.chars())
+        plant glyph_width = 0
+        for g in glyph {
+            if len(g) > glyph_width {
+                glyph_width = len(g)
+            }
+        }
+        for row in 0..f.height {
+            while len(glyph[row]) < glyph_width {
+                glyph[row].push(" ")
+            }
+        }
+        # as figlet does, the first glyph's blank columns at the left go too
+        plant amount = _overlap(out, out_width, glyph, glyph_width, prev_width, f, layout)
+        for row in 0..f.height {
+            for k in 0..glyph_width {
+                plant column = out_width - amount + k
+                if column < 0 {
+                    if out_width > 0 {
+                        plant into_first = _smush(out[row][0], glyph[row][k], f, prev_width, glyph_width)
+                        out[row][0] = if into_first == "" { glyph[row][k] } else { into_first }
+                    }
+                } else if column < out_width {
+                    plant merged = _smush(out[row][column], glyph[row][k], f, prev_width, glyph_width)
+                    out[row][column] = if merged == "" { glyph[row][k] } else { merged }
+                } else {
+                    out[row].push(glyph[row][k])
+                }
+            }
+        }
+        out_width = len(out[0])
+        prev_width = glyph_width
+    }
+    return out.map((cells) => cells.join("").replace(f.hardblank, " ").trim_end())
+}
+
+branch _width_of(rows: list[str]) -> int {
+    plant w = 0
+    for r in rows {
+        if len(r) > w {
+            w = len(r)
+        }
+    }
+    return w
+}
+
+branch _render_font(f: Font, text: str, layout: str, width: int) -> str {
+    plant how = if layout == "" { f.layout } else { layout }
+    if how != "full" and how != "fit" and how != "smush" {
+        throw ValueError("figlet: layout '{layout}' is not \"full\", \"fit\", \"smush\" or \"\"")
+    }
+    if width < 0 {
+        throw ValueError("figlet: width {width} must not be negative")
+    }
+    plant blocks: list[str] = []
+    for line in text.replace("\r\n", "\n").split("\n") {
+        plant pieces: list[str] = [line]
+        if width > 0 {
+            pieces = []
+            plant current = ""
+            for word in line.split(" ") {
+                plant candidate = if current == "" { word } else { current + " " + word }
+                if current != "" and _width_of(_render_line(f, candidate, how)) > width {
+                    pieces.push(current)
+                    current = word
+                } else {
+                    current = candidate
+                }
+            }
+            pieces.push(current)
+        }
+        for piece in pieces {
+            blocks.push(_render_line(f, piece, how).join("\n"))
+        }
+    }
+    return blocks.join("\n")
+}

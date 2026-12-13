@@ -1,0 +1,172 @@
+## base58: bytes as Base58 text and back, in the Bitcoin alphabet (or
+## Flickr's or Ripple's), and Base58Check with its 4-byte checksum.
+##
+## ```plum
+## seed base58
+## drop(base58.encode("Hello World!"))     # 2NEpo7TZRRrLZSi2U
+## drop(base58.decode("2NEpo7TZRRrLZSi2U")) # Hello World!
+## ```
+##
+## Data is a `str` of bytes, as for the standard `base64` and `hex`
+## modules: any bytes, not only UTF-8 (`hex.decode("00ff")` makes two).
+
+seed hex
+seed hash
+
+## The Bitcoin alphabet, the usual one: no 0, O, I or l.
+root BITCOIN = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+## The Flickr alphabet: Bitcoin's with the small letters first.
+root FLICKR = "123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
+
+## The Ripple alphabet.
+root RIPPLE = "rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz"
+
+root _HEX_DIGITS = "0123456789abcdef"
+
+branch _bytes(data: str) -> list[int] {
+    plant digits = hex.encode(data).chars()
+    plant out: list[int] = []
+    plant i = 0
+    while i < len(digits) {
+        plant high = _HEX_DIGITS.find(digits[i]) ?? 0
+        plant low = _HEX_DIGITS.find(digits[i + 1]) ?? 0
+        out.push(high * 16 + low)
+        i += 2
+    }
+    return out
+}
+
+branch _from_bytes(values: list[int]) -> str {
+    plant digits = _HEX_DIGITS.chars()
+    plant parts: list[str] = []
+    for v in values {
+        parts.push(digits[v >> 4] + digits[v & 15])
+    }
+    return hex.decode(parts.join(""))
+}
+
+branch _check_alphabet(alphabet: str, where: str) -> list[str] {
+    plant chosen = match alphabet {
+        "bitcoin" => BITCOIN
+        "flickr" => FLICKR
+        "ripple" => RIPPLE
+        else => alphabet
+    }
+    plant symbols = chosen.chars()
+    if len(symbols) != 58 or len(set(symbols)) != 58 {
+        throw ValueError("{where}: the alphabet is \"bitcoin\", \"flickr\", \"ripple\" or 58 different characters, not '{alphabet}'")
+    }
+    return symbols
+}
+
+# Rebase big-endian digits from one base to another (bases at most 256),
+# dropping leading zeros of the result.
+branch _rebase(digits: list[int], from: int, to: int) -> list[int] {
+    plant out: list[int] = []  # little-endian
+    for d in digits {
+        plant carry = d
+        for i in 0..len(out) {
+            carry += out[i] * from
+            out[i] = carry % to
+            carry = carry // to
+        }
+        while carry > 0 {
+            out.push(carry % to)
+            carry = carry // to
+        }
+    }
+    plant big: list[int] = []
+    for i in 0..len(out) {
+        big.push(out[len(out) - 1 - i])
+    }
+    return big
+}
+
+## The bytes of `data` as Base58 in `alphabet`: `"bitcoin"` (the
+## default), `"flickr"`, `"ripple"`, or any 58 different characters. Each
+## leading zero byte becomes one leading first symbol (`1` in
+## Bitcoin's alphabet); the empty string encodes as the empty string.
+branch encode(data: str, alphabet: str = "bitcoin") -> str {
+    plant symbols = _check_alphabet(alphabet, "base58.encode")
+    plant values = _bytes(data)
+    plant zeros = 0
+    while zeros < len(values) and values[zeros] == 0 {
+        zeros += 1
+    }
+    plant out = symbols[0].repeat(zeros)
+    for d in _rebase(values[zeros..len(values)], 256, 58) {
+        out += symbols[d]
+    }
+    return out
+}
+
+## Base58 text in `alphabet` (as for `encode`) back to bytes.
+## Throws a `ValueError` naming the position of a character outside the
+## alphabet; whitespace is not skipped.
+branch decode(text: str, alphabet: str = "bitcoin") -> str {
+    plant symbols = _check_alphabet(alphabet, "base58.decode")
+    plant chars = text.chars()
+    plant values: list[int] = []
+    for i, ch in chars.enumerate() {
+        plant v = symbols.index_of(ch) ?? -1
+        if v < 0 {
+            throw ValueError("base58.decode: '{ch}' at position {i + 1} is not a Base58 symbol")
+        }
+        values.push(v)
+    }
+    plant zeros = 0
+    while zeros < len(values) and values[zeros] == 0 {
+        zeros += 1
+    }
+    plant out: list[int] = []
+    for _ in 0..zeros {
+        out.push(0)
+    }
+    for b in _rebase(values[zeros..len(values)], 58, 256) {
+        out.push(b)
+    }
+    return _from_bytes(out)
+}
+
+## Would `decode` accept `text` in `alphabet`?
+branch is_valid(text: str, alphabet: str = "bitcoin") -> bool {
+    plant symbols = set(_check_alphabet(alphabet, "base58.is_valid"))
+    return text.chars().all((c) => c in symbols)
+}
+
+## The 4-byte Base58Check checksum of `data`: the first four bytes of
+## SHA-256 applied twice.
+branch checksum(data: str) -> str {
+    plant once = hex.decode(hash.sha256(data))
+    return hex.decode(hash.sha256(once)[0..8])
+}
+
+## Base58Check: `data` with its `checksum` appended, as Base58. For a
+## Bitcoin address, `data` is the version byte then the payload.
+branch encode_check(data: str, alphabet: str = "bitcoin") -> str => encode(data + checksum(data), alphabet)
+
+## Base58Check text back to its data, without the checksum. Throws a
+## `ValueError` if the text isn't Base58, is shorter than a checksum, or
+## its checksum doesn't match (a mistyped or corrupted string).
+branch decode_check(text: str, alphabet: str = "bitcoin") -> str {
+    plant raw = hex.encode(decode(text, alphabet))
+    if len(raw) < 8 {
+        throw ValueError("base58.decode_check: '{text}' is too short to hold a checksum")
+    }
+    plant data = hex.decode(raw[0..len(raw) - 8])
+    if hex.encode(checksum(data)) != raw[len(raw) - 8..len(raw)] {
+        throw ValueError("base58.decode_check: the checksum of '{text}' doesn't match")
+    }
+    return data
+}
+
+## Would `decode_check` accept `text` in `alphabet`?
+branch is_valid_check(text: str, alphabet: str = "bitcoin") -> bool {
+    try {
+        decode_check(text, alphabet)
+    } catch e: ValueError {
+        return bad
+    }
+    return good
+}
