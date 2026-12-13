@@ -80,7 +80,7 @@ and opens the publish request on plumlang/registry with `gh issue create`,
 naming the package, this repository, the tag and the directory `NAME`.
 `sh tools/release.sh --link NAME` prints the request's link instead, to
 open in a browser. (`plum publish`, run in the package's directory, prints
-the same link with plum 2.4 and later.)
+the same link in plum releases after 2.3.0.)
 
 Orchard's publish workflow then checks out the tag, runs `plum package` in
 the package's directory, checks the name, the owner (the request's author)
