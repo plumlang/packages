@@ -1,0 +1,192 @@
+seed test
+seed ./bloom_filter
+
+branch test_sizing_known_answers() {
+    assert(bloom_filter.optimal_bits(1000, 0.01) == 9586, "{bloom_filter.optimal_bits(1000, 0.01)}")
+    assert(bloom_filter.optimal_hashes(9586, 1000) == 7)
+    assert(bloom_filter.optimal_bits(1_000_000, 0.001) == 14377588)
+    assert(bloom_filter.optimal_hashes(14377588, 1_000_000) == 10)
+    plant f = bloom_filter.create(1000, 0.01)
+    assert(f.bits == 9586 and f.hashes == 7, "{f}")
+    plant r = bloom_filter.rate_for(9586, 7, 1000)
+    assert(r > 0.0095 and r < 0.0105, "rate {r}")
+    assert(bloom_filter.rate_for(100, 3, 0) == 0.0)
+}
+
+branch test_sizing_errors() {
+    for args in [[0.0, 0.01], [-5.0, 0.01], [10.0, 0.0], [10.0, 1.0], [10.0, -0.5], [10.0, 2.0]] {
+        plant e = test.throws(() => {
+            bloom_filter.create(int(args[0]), args[1])
+        })
+        assert(e is ValueError, "{args}: {type_of(e)}")
+    }
+    for args in [[0, 3], [100, 0], [100, 65], [4294967297, 3]] {
+        plant e = test.throws(() => {
+            bloom_filter.with_size(args[0], args[1])
+        })
+        assert(e is ValueError, "{args}: {type_of(e)}")
+    }
+    plant e = test.throws(() => {
+        bloom_filter.optimal_hashes(0, 5)
+    })
+    assert(e is ValueError)
+}
+
+branch test_known_positions() {
+    # sha256("hello") starts 2cf24dba 5fb0a30e: h1 = 754077114, h2 = 1605411599,
+    # so the bits are 58, 9 and 24 (worked out independently).
+    plant f = bloom_filter.with_size(64, 3)
+    f.add("hello")
+    assert(f.export() == "bloom1:64:3:1:0100020004000000", f.export())
+}
+
+branch test_added_items_are_always_found() {
+    plant f = bloom_filter.create(500, 0.01)
+    for i in 0..500 {
+        f.add("item-{i}")
+    }
+    for i in 0..500 {
+        assert(f.contains("item-{i}"), "item-{i} is missing")
+    }
+    assert(f.added() == 500)
+}
+
+branch test_empty_filter_contains_nothing() {
+    plant f = bloom_filter.create(100, 0.01)
+    assert(f.is_empty() and f.set_bits() == 0 and f.fill_ratio() == 0.0)
+    for w in ["", "a", "hello", "ünïcode"] {
+        assert(not f.contains(w), "empty filter contains '{w}'")
+    }
+    assert(f.estimate_count() == 0 and f.false_positive_rate() == 0.0)
+}
+
+branch test_false_positive_rate_near_target() {
+    plant f = bloom_filter.create(2000, 0.02)
+    for i in 0..2000 {
+        f.add("in:{i}")
+    }
+    plant wrong = 0
+    plant tries = 4000
+    for i in 0..tries {
+        if f.contains("out:{i}") {
+            wrong += 1
+        }
+    }
+    plant rate = float(wrong) / float(tries)
+    assert(rate < 0.035, "false-positive rate {rate}, target 0.02")
+    plant predicted = f.false_positive_rate()
+    assert(predicted > 0.012 and predicted < 0.03, "predicted {predicted}")
+}
+
+branch test_estimate_count() {
+    plant f = bloom_filter.create(1000, 0.01)
+    for i in 0..600 {
+        f.add("x{i}")
+        f.add("x{i}")
+    }
+    assert(f.added() == 1200)
+    plant n = f.estimate_count()
+    assert(n > 570 and n < 630, "estimate {n} for 600 distinct items")
+}
+
+branch test_check_and_add() {
+    plant f = bloom_filter.create(100, 0.001)
+    assert(not f.check_and_add("a"))
+    assert(f.check_and_add("a"))
+}
+
+branch test_clear_and_copy() {
+    plant f = bloom_filter.create(100, 0.01)
+    f.add_all(["a", "b", "c"])
+    plant g = f.copy()
+    f.clear()
+    assert(f.is_empty() and f.added() == 0)
+    assert(g.contains("a") and g.contains("c") and g.added() == 3)
+}
+
+branch test_union() {
+    plant a = bloom_filter.create(200, 0.01)
+    plant b = bloom_filter.create(200, 0.01)
+    plant both = bloom_filter.create(200, 0.01)
+    for i in 0..50 {
+        a.add("a{i}")
+        b.add("b{i}")
+        both.add("a{i}")
+        both.add("b{i}")
+    }
+    plant u = a.union(b)
+    assert(u == both, "the union is not the filter of all items")
+    assert(u.contains("a7") and u.contains("b49") and u.added() == 100)
+}
+
+branch test_intersection() {
+    plant a = bloom_filter.create(300, 0.001)
+    plant b = bloom_filter.create(300, 0.001)
+    for i in 0..100 {
+        a.add("n{i}")
+        b.add("n{i + 50}")
+    }
+    plant x = a.intersection(b)
+    for i in 50..100 {
+        assert(x.contains("n{i}"), "n{i} missing from the intersection")
+    }
+    plant wrong = 0
+    for i in 0..50 {
+        if x.contains("n{i}") {
+            wrong += 1
+        }
+    }
+    assert(wrong < 5, "{wrong} of the 50 items only in a are in the intersection")
+}
+
+branch test_shape_mismatch() {
+    plant a = bloom_filter.with_size(100, 3)
+    plant b = bloom_filter.with_size(100, 4)
+    plant e = test.throws(() => {
+        a.union(b)
+    })
+    assert(e is ValueError and e.message.contains("shape"), e.message)
+    plant e2 = test.throws(() => {
+        a.intersection(bloom_filter.with_size(101, 3))
+    })
+    assert(e2 is ValueError)
+}
+
+branch test_export_and_load() {
+    plant f = bloom_filter.create(300, 0.01)
+    for i in 0..300 {
+        f.add("k{i}")
+    }
+    plant text = f.export()
+    plant g = bloom_filter.load(text)
+    assert(g == f and g.added() == 300 and g.bits == f.bits and g.hashes == f.hashes)
+    for i in 0..300 {
+        assert(g.contains("k{i}"))
+    }
+    assert(bloom_filter.load(text.upper().replace("BLOOM1", "bloom1")) == f)
+    plant empty = bloom_filter.with_size(1, 1)
+    assert(empty.export() == "bloom1:1:1:0:00000000")
+    assert(bloom_filter.load("bloom1:1:1:0:00000000") == empty)
+}
+
+branch test_load_errors() {
+    for text in ["", "bloom1:64:3:1", "bloom2:64:3:1:0000000000000000", "bloom1:x:3:1:0000000000000000", "bloom1:64:3:1:00000000", "bloom1:64:3:1:000000000000000g", "bloom1:64:0:1:0000000000000000", "bloom1:4:1:0:000000ff"] {
+        plant e = test.throws(() => {
+            bloom_filter.load(text)
+        })
+        assert(e is ValueError, "'{text}': {type_of(e)}")
+    }
+}
+
+branch test_unicode_and_empty_items() {
+    plant f = bloom_filter.create(10, 0.001)
+    f.add("")
+    f.add("日本語")
+    assert(f.contains("") and f.contains("日本語"))
+    assert(not f.contains("日本"))
+}
+
+branch test_prints() {
+    plant f = bloom_filter.with_size(64, 3)
+    assert(str(f) == "BloomFilter(bits: 64, hashes: 3, added: 0)", str(f))
+}

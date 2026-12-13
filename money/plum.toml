@@ -1,0 +1,10 @@
+[package]
+name = "money"
+version = "1.0.0"
+entry = "money.plum"
+description = "Exact money in minor units with ISO 4217 currencies: add, scale with explicit rounding, allocate and split without losing a cent, and format as each currency is written"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["money", "currency", "finance", "allocation", "rounding", "iso4217"]
+plum = ">=2.3"

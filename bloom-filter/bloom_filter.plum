@@ -1,0 +1,296 @@
+## bloom_filter: Bloom filters, a compact set that may say "maybe".
+##
+## A Bloom filter answers "have I seen this string?" with either "no"
+## (certainly not) or "probably", using a fixed number of bits however
+## many items go in. Size one from the number of items you expect and the
+## false-positive rate you accept:
+##
+## ```plum
+## seed bloom_filter
+## plant seen = bloom_filter.create(10_000, 0.01)
+## seen.add("alice@example.com")
+## drop(seen.contains("alice@example.com"))   # good
+## drop(seen.contains("bob@example.com"))     # bad (or, 1% of the time, good)
+## ```
+
+seed hash
+seed math
+
+root _WORD = 32
+root _HEX = "0123456789abcdef"
+root _LN2 = 0.6931471805599453
+
+## The most bits a filter may have: 2^32, half a gigabyte of bits. The
+## hashes are 32 bits, so a larger filter couldn't use its extra bits.
+root MAX_BITS = 4294967296
+
+## The most hash functions a filter may use.
+root MAX_HASHES = 64
+
+## The bits needed for `expected` items at false-positive rate `rate`:
+## m = -n ln(p) / (ln 2)^2, rounded up. Throws a `ValueError` unless
+## `expected` is at least 1 and `rate` is between 0 and 1 (exclusive).
+branch optimal_bits(expected: int, rate: float) -> int {
+    _check_sizing(expected, rate)
+    plant m = math.ceil(-float(expected) * math.log(rate) / (_LN2 * _LN2))
+    return math.max(m, 1)
+}
+
+## The number of hash functions that gives the fewest false positives
+## for `bits` bits holding `expected` items: k = (m / n) ln 2, rounded,
+## from 1 to `MAX_HASHES`.
+branch optimal_hashes(bits: int, expected: int) -> int {
+    if bits < 1 or expected < 1 {
+        throw ValueError("bloom_filter.optimal_hashes: bits and expected must be at least 1")
+    }
+    plant k = int(math.round(float(bits) / float(expected) * _LN2))
+    return math.clamp(k, 1, MAX_HASHES)
+}
+
+## The false-positive rate of a filter of `bits` bits and `hashes` hash
+## functions holding `items` distinct items: (1 - e^(-kn/m))^k.
+branch rate_for(bits: int, hashes: int, items: int) -> float {
+    if items <= 0 {
+        return 0.0
+    }
+    return (1.0 - math.exp(-float(hashes) * float(items) / float(bits))) ** float(hashes)
+}
+
+## A new, empty filter for about `expected` items with a false-positive
+## rate of about `rate` (0.01 is 1%) once they are in: `optimal_bits` bits
+## and `optimal_hashes` hash functions. Throws a `ValueError` on sizes
+## out of range.
+branch create(expected: int, rate: float) -> BloomFilter {
+    plant m = optimal_bits(expected, rate)
+    return with_size(m, optimal_hashes(m, expected))
+}
+
+## A new, empty filter with exactly `bits` bits (1 to `MAX_BITS`) and
+## `hashes` hash functions (1 to `MAX_HASHES`).
+branch with_size(bits: int, hashes: int) -> BloomFilter {
+    if bits < 1 or bits > MAX_BITS {
+        throw ValueError("bloom_filter: bits must be from 1 to {MAX_BITS}, not {bits}")
+    }
+    if hashes < 1 or hashes > MAX_HASHES {
+        throw ValueError("bloom_filter: hashes must be from 1 to {MAX_HASHES}, not {hashes}")
+    }
+    plant words: list[int] = []
+    for _ in 0..(bits + _WORD - 1) // _WORD {
+        words.push(0)
+    }
+    return BloomFilter(bits, hashes, words, 0)
+}
+
+## A filter from the text `export` gave. Throws a `ValueError` when the
+## text isn't one.
+branch load(text: str) -> BloomFilter {
+    plant parts = text.split(":")
+    if len(parts) != 5 or parts[0] != "bloom1" {
+        throw ValueError("bloom_filter.load: not a saved filter (expected bloom1:BITS:HASHES:ADDED:HEX)")
+    }
+    plant bits = try int(parts[1]) ?? -1
+    plant hashes = try int(parts[2]) ?? -1
+    plant added = try int(parts[3]) ?? -1
+    if bits < 1 or bits > MAX_BITS or hashes < 1 or hashes > MAX_HASHES or added < 0 {
+        throw ValueError("bloom_filter.load: bad sizes in a saved filter")
+    }
+    plant hex = parts[4].lower()
+    plant n = (bits + _WORD - 1) // _WORD
+    plant words: list[int] = []
+    if len(hex) != n * 8 {
+        throw ValueError("bloom_filter.load: expected {n * 8} hex digits for {bits} bits, found {len(hex)}")
+    }
+    for i in 0..n {
+        plant word = 0
+        for ch in hex[i * 8..i * 8 + 8].chars() {
+            plant d = _HEX.find(ch) ?? -1
+            if d < 0 {
+                throw ValueError("bloom_filter.load: '{ch}' is not a hex digit")
+            }
+            word = (word << 4) | d
+        }
+        words.push(word)
+    }
+    if bits % _WORD != 0 and (words[n - 1] >> (bits % _WORD)) != 0 {
+        throw ValueError("bloom_filter.load: bits are set past the end of the filter")
+    }
+    return BloomFilter(bits, hashes, words, added)
+}
+
+## A Bloom filter of strings. Make one with `create` or `with_size`.
+## `bits` and `hashes` are its shape; two filters of the same shape can be
+## combined.
+tree BloomFilter {
+    bits: int
+    hashes: int
+    _words: list[int]
+    _added: int
+
+    ## Adds `item`. Afterwards `contains(item)` is always good.
+    branch add(item: str) {
+        for i in self._positions(item) {
+            self._words[i // _WORD] = self._words[i // _WORD] | (1 << (i % _WORD))
+        }
+        self._added += 1
+    }
+
+    ## Adds every item of `items`.
+    branch add_all(items: list[str]) {
+        for item in items {
+            self.add(item)
+        }
+    }
+
+    ## Adds `item` and says whether it might have been there already:
+    ## bad means it certainly wasn't.
+    branch check_and_add(item: str) -> bool {
+        plant was = self.contains(item)
+        self.add(item)
+        return was
+    }
+
+    ## Bad if `item` was certainly never added; good if it probably was
+    ## (wrongly so at about the false-positive rate).
+    branch contains(item: str) -> bool {
+        for i in self._positions(item) {
+            if (self._words[i // _WORD] >> (i % _WORD)) & 1 == 0 {
+                return bad
+            }
+        }
+        return good
+    }
+
+    ## How many times `add` was called (duplicates count each time).
+    branch added() -> int => self._added
+
+    ## How many bits are set.
+    branch set_bits() -> int {
+        plant n = 0
+        for w in self._words {
+            plant x = w
+            while x != 0 {
+                x = x & (x - 1)
+                n += 1
+            }
+        }
+        return n
+    }
+
+    ## The share of bits set, from 0.0 to 1.0.
+    branch fill_ratio() -> float => float(self.set_bits()) / float(self.bits)
+
+    ## About how many distinct items are in the filter, worked out from the
+    ## bits set: -(m / k) ln(1 - X / m). Duplicates don't count, so this can
+    ## be below `added()`. A full filter gives `bits`.
+    branch estimate_count() -> int {
+        plant x = self.set_bits()
+        if x >= self.bits {
+            return self.bits
+        }
+        plant m = float(self.bits)
+        return int(math.round(-m / float(self.hashes) * math.log(1.0 - float(x) / m)))
+    }
+
+    ## The false-positive rate to expect now, from the share of bits set:
+    ## fill_ratio ^ k.
+    branch false_positive_rate() -> float => self.fill_ratio() ** float(self.hashes)
+
+    ## Is nothing in the filter?
+    branch is_empty() -> bool => self.set_bits() == 0
+
+    ## Empties the filter.
+    branch clear() {
+        for i in 0..len(self._words) {
+            self._words[i] = 0
+        }
+        self._added = 0
+    }
+
+    ## A new filter holding everything in this one or in `other`, exactly
+    ## as if every item had been added to one filter. Throws a `ValueError`
+    ## if the two have different shapes.
+    branch union(other: BloomFilter) -> BloomFilter {
+        self._check_shape(other, "union")
+        plant f = with_size(self.bits, self.hashes)
+        for i in 0..len(self._words) {
+            f._words[i] = self._words[i] | other._words[i]
+        }
+        f._added = self._added + other._added
+        return f
+    }
+
+    ## A new filter that says "probably" only where both this one and
+    ## `other` do. It may give more false positives than a filter built
+    ## from the common items alone. Throws a `ValueError` if the two have
+    ## different shapes.
+    branch intersection(other: BloomFilter) -> BloomFilter {
+        self._check_shape(other, "intersection")
+        plant f = with_size(self.bits, self.hashes)
+        for i in 0..len(self._words) {
+            f._words[i] = self._words[i] & other._words[i]
+        }
+        f._added = f.estimate_count()
+        return f
+    }
+
+    ## A copy that changes on its own.
+    branch copy() -> BloomFilter {
+        plant f = with_size(self.bits, self.hashes)
+        f._words = self._words
+        f._added = self._added
+        return f
+    }
+
+    ## The filter as text, `bloom1:BITS:HASHES:ADDED:HEX`, for `load`.
+    ## The hex is 8 digits for each 32 bits.
+    branch export() -> str {
+        plant out = "bloom1:{self.bits}:{self.hashes}:{self._added}:"
+        for w in self._words {
+            out += "{w:x}".pad_start(8, "0")
+        }
+        return out
+    }
+
+    ## Do both filters have the same bits and the same items' bits set?
+    branch equals(other: BloomFilter) -> bool => self.bits == other.bits and self.hashes == other.hashes and self._words == other._words
+
+    ## A summary for printing.
+    branch to_str() -> str => "BloomFilter(bits: {self.bits}, hashes: {self.hashes}, added: {self._added})"
+
+    branch _check_shape(other: BloomFilter, what: str) {
+        if self.bits != other.bits or self.hashes != other.hashes {
+            throw ValueError("bloom_filter.{what}: the filters differ in shape ({self.bits} bits, {self.hashes} hashes vs {other.bits} bits, {other.hashes} hashes)")
+        }
+    }
+
+    # The k bit positions of an item: double hashing (Kirsch and
+    # Mitzenmacher), g_i = h1 + i * h2 mod m, with h1 and h2 the first two
+    # 32-bit words of the item's SHA-256.
+    branch _positions(item: str) -> list[int] {
+        plant d = hash.sha256(item)
+        plant h1 = _word(d, 0)
+        plant h2 = _word(d, 8) | 1
+        plant out: list[int] = []
+        for i in 0..self.hashes {
+            out.push((h1 + i * h2) % self.bits)
+        }
+        return out
+    }
+}
+
+branch _word(digest: str, at: int) -> int {
+    plant n = 0
+    for ch in digest[at..at + 8].chars() {
+        n = (n << 4) | (_HEX.find(ch) ?? 0)
+    }
+    return n
+}
+
+branch _check_sizing(expected: int, rate: float) {
+    if expected < 1 {
+        throw ValueError("bloom_filter: expected items must be at least 1, not {expected}")
+    }
+    if not (rate > 0.0 and rate < 1.0) {
+        throw ValueError("bloom_filter: the false-positive rate must be between 0 and 1 (exclusive), not {rate}")
+    }
+}

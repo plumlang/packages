@@ -1,0 +1,440 @@
+## mustache: logic-less Mustache templates.
+##
+## Variables (HTML-escaped by default), sections, inverted sections,
+## comments, partials and set delimiters, with the whitespace rules of the
+## Mustache specification (without lambdas or inheritance). The data
+## is a `Json` value: maps, lists, strings, numbers, bools and `none`.
+##
+## ```plum
+## seed mustache
+## plant data: Json = {"name": "Ada", "langs": ["Plum", "C"]}
+## drop(mustache.render("Hi \{\{name\}\}!\{\{#langs\}\} \{\{.\}\}\{\{/langs\}\}", data))
+## # Hi Ada! Plum C
+## ```
+
+seed json
+
+## A template that can't be read: an unclosed tag or section, a section
+## closed with the wrong name, or a bad set-delimiters tag. `line` is the
+## line of the template where the problem is, counting from 1.
+tree TemplateError : ValueError {
+    line: int
+}
+
+# A parsed template.
+kind _Node {
+    Text(text: str)
+    Var(name: str, escape: bool)
+    Section(name: str, inverted: bool, children: list[_Node])
+    Partial(name: str, indent: str)
+}
+
+# A token: its tag is "text", "nl", "var", "raw", "#", "^", "/", ">", "!" or "=".
+tree _Token {
+    tag: str
+    text: str
+    line: int
+}
+
+branch _starts_at(chars: list[str], i: int, part: list[str]) -> bool {
+    if i + len(part) > len(chars) {
+        return bad
+    }
+    for k, ch in part.enumerate() {
+        if chars[i + k] != ch {
+            return bad
+        }
+    }
+    return good
+}
+
+branch _find_from(chars: list[str], i: int, part: list[str]) -> int {
+    plant at = i
+    while at + len(part) <= len(chars) {
+        if _starts_at(chars, at, part) {
+            return at
+        }
+        at += 1
+    }
+    return -1
+}
+
+branch _count_newlines(chars: list[str]) -> int {
+    plant n = 0
+    for ch in chars {
+        if ch == "\n" {
+            n += 1
+        }
+    }
+    return n
+}
+
+branch _tokenize(template: str) -> list[_Token] {
+    plant chars = template.chars()
+    plant open = ["\{", "\{"]
+    plant close = ["\}", "\}"]
+    plant tokens: list[_Token] = []
+    plant line = 1
+    plant text = ""
+    plant i = 0
+    while i < len(chars) {
+        if _starts_at(chars, i, open) {
+            if text != "" {
+                tokens.push(_Token("text", text, line))
+                text = ""
+            }
+            plant start_line = line
+            plant body_start = i + len(open)
+            plant tag = "var"
+            plant end_mark = close
+            if body_start < len(chars) {
+                plant sigil = chars[body_start]
+                if sigil == "\{" {
+                    tag = "raw"
+                    end_mark = ["\}"]
+                    for ch in close {
+                        end_mark.push(ch)
+                    }
+                    body_start += 1
+                } else if sigil == "=" {
+                    tag = "="
+                    end_mark = ["="]
+                    for ch in close {
+                        end_mark.push(ch)
+                    }
+                    body_start += 1
+                } else if sigil in ["&", "#", "^", "/", ">", "!"] {
+                    tag = if sigil == "&" { "raw" } else { sigil }
+                    body_start += 1
+                }
+            }
+            plant end = _find_from(chars, body_start, end_mark)
+            if end < 0 {
+                throw TemplateError("mustache: line {start_line}: a tag is not closed", start_line)
+            }
+            plant body_chars = chars[body_start..end]
+            line += _count_newlines(body_chars)
+            plant body = body_chars.join("").trim()
+            if tag == "=" {
+                plant parts = body.split()
+                if len(parts) != 2 {
+                    throw TemplateError("mustache: line {start_line}: a set-delimiters tag needs two delimiters, like \{\{=<% %>=\}\}", start_line)
+                }
+                open = parts[0].chars()
+                close = parts[1].chars()
+            }
+            if tag != "!" and tag != "=" and body == "" {
+                throw TemplateError("mustache: line {start_line}: a tag has no name", start_line)
+            }
+            tokens.push(_Token(tag, body, start_line))
+            i = end + len(end_mark)
+        } else if chars[i] == "\n" {
+            plant newline = "\n"
+            if text.ends_with("\r") {
+                text = text[0..len(text) - 1]
+                newline = "\r\n"
+            }
+            if text != "" {
+                tokens.push(_Token("text", text, line))
+                text = ""
+            }
+            tokens.push(_Token("nl", newline, line))
+            line += 1
+            i += 1
+        } else {
+            text += chars[i]
+            i += 1
+        }
+    }
+    if text != "" {
+        tokens.push(_Token("text", text, line))
+    }
+    return tokens
+}
+
+branch _is_blank(text: str) -> bool {
+    for ch in text.chars() {
+        if ch != " " and ch != "\t" {
+            return bad
+        }
+    }
+    return good
+}
+
+# Drop standalone lines: a line holding only whitespace and one section,
+# inverted, close, partial, comment or set-delimiters tag disappears,
+# its line break with it; a standalone partial is indented by the
+# whitespace before it.
+branch _strip_standalone(tokens: list[_Token]) -> list[_Token] {
+    plant out: list[_Token] = []
+    plant start = 0
+    while start < len(tokens) {
+        plant end = start
+        while end < len(tokens) and tokens[end].tag != "nl" {
+            end += 1
+        }
+        # tokens[start..end] is the line, tokens[end] its break (if any)
+        plant tag = -1
+        plant tags = 0
+        plant blank = good
+        plant indent = ""
+        for k in start..end {
+            plant t = tokens[k]
+            if t.tag == "text" {
+                if not _is_blank(t.text) {
+                    blank = bad
+                } else if tags == 0 {
+                    indent += t.text
+                }
+            } else {
+                tags += 1
+                tag = k
+                if not (t.tag in ["#", "^", "/", ">", "!", "="]) {
+                    blank = bad
+                }
+            }
+        }
+        plant stop = if end < len(tokens) { end + 1 } else { end }
+        if blank and tags == 1 {
+            plant t = tokens[tag]
+            if t.tag == ">" {
+                out.push(_Token(">", t.text + "\n" + indent, t.line))
+            } else {
+                out.push(t)
+            }
+        } else {
+            for k in start..stop {
+                out.push(tokens[k])
+            }
+        }
+        start = stop
+    }
+    return out
+}
+
+tree _Parser {
+    tokens: list[_Token]
+    pos: int = 0
+
+    branch parse(closing: str, line: int) -> list[_Node] {
+        plant nodes: list[_Node] = []
+        while self.pos < len(self.tokens) {
+            plant t = self.tokens[self.pos]
+            self.pos += 1
+            match t.tag {
+                "text", "nl" => nodes.push(_Node.Text(t.text))
+                "var" => nodes.push(_Node.Var(t.text, good))
+                "raw" => nodes.push(_Node.Var(t.text, bad))
+                "#", "^" => {
+                    plant children = self.parse(t.text, t.line)
+                    nodes.push(_Node.Section(t.text, t.tag == "^", children))
+                }
+                "/" => {
+                    if t.text != closing {
+                        if closing == "" {
+                            throw TemplateError("mustache: line {t.line}: \{\{/{t.text}\}\} closes a section that isn't open", t.line)
+                        }
+                        throw TemplateError("mustache: line {t.line}: \{\{/{t.text}\}\} closes the section '{closing}' opened on line {line}", t.line)
+                    }
+                    return nodes
+                }
+                ">" => {
+                    plant parts = t.text.split("\n")
+                    plant indent = if len(parts) > 1 { parts[1] } else { "" }
+                    nodes.push(_Node.Partial(parts[0], indent))
+                }
+                else => {}
+            }
+        }
+        if closing != "" {
+            throw TemplateError("mustache: line {line}: the section '{closing}' is not closed", line)
+        }
+        return nodes
+    }
+}
+
+branch _parse(template: str) -> list[_Node] {
+    plant parser = _Parser(_strip_standalone(_tokenize(template)))
+    return parser.parse("", 0)
+}
+
+## A compiled template: parse once with `compile`, render many times.
+tree Template {
+    _nodes: list[_Node]
+
+    ## The template filled in with `data`, with `partials` by name for
+    ## `{{>name}}` tags (a missing partial renders as nothing).
+    branch render(data: Json, partials: map[str, str] = {:}) -> str {
+        plant r = _Renderer(partials)
+        return r.run(self._nodes, [data])
+    }
+}
+
+## Parse `template` into a `Template`. Throws a `TemplateError` (a
+## `ValueError`) for an unclosed tag or section or a mismatched close.
+branch compile(template: str) -> Template => Template(_parse(template))
+
+## Render `template` with `data` and the `partials`; the same as
+## `compile(template).render(data, partials)`.
+branch render(template: str, data: Json, partials: map[str, str] = {:}) -> str => compile(template).render(data, partials)
+
+## `text` with `&`, `<`, `>`, `"` and `'` written as HTML entities, as
+## `{{name}}` writes values.
+branch escape_html(text: str) -> str {
+    plant out = ""
+    for ch in text.chars() {
+        out += match ch {
+            "&" => "&amp;"
+            "<" => "&lt;"
+            ">" => "&gt;"
+            "\"" => "&quot;"
+            "'" => "&#39;"
+            else => ch
+        }
+    }
+    return out
+}
+
+## Is `value` false for a section? `none`, `bad`, `""` and an empty list
+## are; everything else (0 and empty maps included) is true.
+branch is_falsey(value: Json) -> bool {
+    plant tag = value.type_name()
+    if tag == "null" {
+        return good
+    }
+    if tag == "bool" {
+        return not (value.bool() ?? bad)
+    }
+    if tag == "string" {
+        return (value.str() ?? "") == ""
+    }
+    if tag == "list" {
+        return value.len() == 0
+    }
+    return bad
+}
+
+## How `{{name}}` writes a value: strings as they are, whole numbers
+## without a point, other numbers as Plumlang prints them, bools as `true`
+## and `false`, `none` as nothing, and lists and maps as JSON.
+branch to_text(value: Json) -> str {
+    plant tag = value.type_name()
+    if tag == "null" {
+        return ""
+    }
+    if tag == "string" {
+        return value.str() ?? ""
+    }
+    if tag == "bool" {
+        return if value.bool() ?? bad { "true" } else { "false" }
+    }
+    if tag == "number" {
+        if plant n = value.int() {
+            return str(n)
+        }
+        return str(value.float() ?? 0.0)
+    }
+    return json.stringify(value)
+}
+
+# Look `name` up in the context stack (top last).
+branch _lookup(name: str, stack: list[Json]) -> Json {
+    plant missing: Json = none
+    if name == "." {
+        return stack[len(stack) - 1]
+    }
+    plant parts = name.split(".")
+    plant first = parts[0]
+    plant i = len(stack) - 1
+    while i >= 0 {
+        if plant m = stack[i].map() {
+            if first in m {
+                plant value = m[first]
+                for part in parts[1..len(parts)] {
+                    value = value.get(part)
+                }
+                return value
+            }
+        }
+        i -= 1
+    }
+    return missing
+}
+
+branch _indent_lines(text: str, indent: str) -> str {
+    plant out = indent
+    plant chars = text.chars()
+    for k, ch in chars.enumerate() {
+        out += ch
+        if ch == "\n" and k + 1 < len(chars) {
+            out += indent
+        }
+    }
+    return out
+}
+
+tree _Renderer {
+    partials: map[str, str]
+    _cache: map[str, list[_Node]] = {:}
+    _depth: int = 0
+
+    branch run(nodes: list[_Node], stack: list[Json]) -> str {
+        plant out = ""
+        for node in nodes {
+            match node {
+                Text(text) => out += text
+                Var(name, escape) => {
+                    plant text = to_text(_lookup(name, stack))
+                    out += if escape { escape_html(text) } else { text }
+                }
+                Section(name, inverted, children) => out += self.section(name, inverted, children, stack)
+                Partial(name, indent) => out += self.partial(name, indent, stack)
+            }
+        }
+        return out
+    }
+
+    branch section(name: str, inverted: bool, children: list[_Node], stack: list[Json]) -> str {
+        plant value = _lookup(name, stack)
+        if inverted {
+            if is_falsey(value) {
+                return self.run(children, stack)
+            }
+            return ""
+        }
+        if is_falsey(value) {
+            return ""
+        }
+        plant out = ""
+        if plant items = value.list() {
+            for item in items {
+                plant inner = stack
+                inner.push(item)
+                out += self.run(children, inner)
+            }
+            return out
+        }
+        plant inner = stack
+        inner.push(value)
+        return self.run(children, inner)
+    }
+
+    branch partial(name: str, indent: str, stack: list[Json]) -> str {
+        plant source = self.partials.get(name) ?? ""
+        if source == "" {
+            return ""
+        }
+        if self._depth >= 100 {
+            throw TemplateError("mustache: partials nest more than 100 deep (is '{name}' recursive without end?)", 0)
+        }
+        plant key = indent + "\n" + name
+        if not (key in self._cache) {
+            plant text = if indent == "" { source } else { _indent_lines(source, indent) }
+            self._cache[key] = _parse(text)
+        }
+        self._depth += 1
+        plant out = self.run(self._cache[key], stack)
+        self._depth -= 1
+        return out
+    }
+}

@@ -1,0 +1,246 @@
+seed test
+seed ./money
+
+branch usd(text: str) -> money.Money => money.of(text, "USD")
+
+branch test_of_reads_exactly() {
+    assert(usd("19.99").minor == 1999)
+    assert(usd("0.1").minor == 10)
+    assert(usd("-0.05").minor == -5)
+    assert(usd("+3").minor == 300)
+    assert(usd(".5").minor == 50)
+    assert(usd("  7.25 ").minor == 725)
+    assert(money.of("1200", "JPY").minor == 1200)
+    assert(money.of("1.234", "KWD").minor == 1234)
+    assert(money.of("2.5", "eur").code == "EUR")
+}
+
+branch test_of_too_many_decimals() {
+    plant e = test.throws(() => {
+        usd("1.005")
+    })
+    assert(e is ValueError, "got a {type_of(e)}")
+    assert(e.message.contains("decimals"), e.message)
+    assert(test.throws(() => {
+        money.of("1.5", "JPY")
+    }) is ValueError)
+}
+
+branch test_of_with_rounding() {
+    assert(money.of("1.005", "USD", money.Rounding.HalfEven).minor == 100)
+    assert(money.of("1.015", "USD", money.Rounding.HalfEven).minor == 102)
+    assert(money.of("1.005", "USD", money.Rounding.HalfUp).minor == 101)
+    assert(money.of("-1.005", "USD", money.Rounding.HalfUp).minor == -101)
+    assert(money.of("1.001", "USD", money.Rounding.Ceiling).minor == 101)
+    assert(money.of("-1.009", "USD", money.Rounding.Down).minor == -100)
+    assert(money.of("1234.5", "JPY", money.Rounding.HalfEven).minor == 1234)
+}
+
+branch test_of_rejects_bad_text() {
+    for text in ["", "abc", "1.2.3", "$5", "1,000", "1e3", "--1", "."] {
+        plant e = test.throws(() => {
+            usd(text)
+        })
+        assert(e is ValueError, "'{text}' gave a {type_of(e)}")
+    }
+}
+
+branch test_unknown_currency() {
+    plant e = test.throws(() => {
+        money.Money(1, "XYZ")
+    })
+    assert(e is ValueError)
+    assert(not money.is_known("XYZ"))
+    assert(money.is_known("usd"))
+    assert("KWD" in money.codes())
+}
+
+branch test_add_subtract_negate() {
+    plant a = usd("10.10")
+    plant b = usd("0.20")
+    assert(a + b == usd("10.30"))
+    assert(a - b == usd("9.90"))
+    assert(-a == usd("-10.10"))
+    assert(b - a == usd("-9.90"))
+    assert(a * 3 == usd("30.30"))
+    plant total = money.zero("USD")
+    for _ in 0..10 {
+        total += usd("0.10")
+    }
+    assert(total == usd("1.00"), "ten dimes are {total}")
+}
+
+branch test_mismatched_currencies_throw() {
+    plant e = test.throws(() => {
+        drop(usd("1") + money.of("1", "EUR"))
+    })
+    assert(e is money.CurrencyMismatchError, "got a {type_of(e)}")
+    assert(e is ValueError)
+    assert(test.throws(() => {
+        drop(usd("1") < money.of("1", "EUR"))
+    }) is money.CurrencyMismatchError)
+    assert(usd("1") != money.of("1", "EUR"))
+}
+
+branch test_compare_and_sort() {
+    plant xs = [usd("3"), usd("-1"), usd("2.5")]
+    plant sorted = xs.sorted()
+    assert(sorted[0] == usd("-1") and sorted[2] == usd("3"), "sorted is {sorted}")
+    assert(usd("1") < usd("1.01"))
+    assert(usd("1") >= usd("1.00"))
+}
+
+branch test_predicates_and_abs() {
+    assert(money.zero("EUR").is_zero())
+    assert(usd("-1").is_negative() and not usd("-1").is_positive())
+    assert(usd("-1.50").abs() == usd("1.50"))
+    assert(usd("1.50").abs() == usd("1.50"))
+}
+
+branch test_multiply_by_float_is_decimal_exact() {
+    assert(usd("10.00").multiply(1.1) == usd("11.00"))
+    assert(usd("0.05").multiply(0.5) == usd("0.02"))
+    assert(usd("0.05").multiply(0.5, money.Rounding.HalfUp) == usd("0.03"))
+    assert(usd("0.07").multiply(0.5, money.Rounding.HalfEven) == usd("0.04"))
+    assert(usd("19.99").multiply(0.0825) == usd("1.65"))
+    assert(usd("100").multiply(1e-05) == usd("0.00"))
+    assert(usd("100").multiply(-2.5) == usd("-250"))
+    assert(test.throws(() => {
+        usd("1").multiply(1.0 / 0.0)
+    }) is ValueError)
+}
+
+branch test_multiply_fraction() {
+    assert(usd("100").multiply_fraction(1, 3) == usd("33.33"))
+    assert(usd("100").multiply_fraction(2, 3) == usd("66.67"))
+    assert(usd("1").multiply_fraction(-1, 8) == usd("-0.12"))
+    assert(usd("1").multiply_fraction(1, -8, money.Rounding.HalfUp) == usd("-0.13"))
+    assert(test.throws(() => {
+        usd("1").multiply_fraction(1, 0)
+    }) is ZeroDivisionError)
+}
+
+branch test_rounding_modes_table() {
+    # -2.5, -1.5, -0.5, 0.5, 1.5, 2.5 cents (as 1/10 of 25, 15, 5 ...)
+    plant inputs = [-25, -15, -5, 5, 15, 25, 17, -17]
+    plant want: map[str, list[int]] = {
+        "HalfEven": [-2, -2, 0, 0, 2, 2, 2, -2],
+        "HalfUp": [-3, -2, -1, 1, 2, 3, 2, -2],
+        "HalfDown": [-2, -1, 0, 0, 1, 2, 2, -2],
+        "Down": [-2, -1, 0, 0, 1, 2, 1, -1],
+        "Up": [-3, -2, -1, 1, 2, 3, 2, -2],
+        "Floor": [-3, -2, -1, 0, 1, 2, 1, -2],
+        "Ceiling": [-2, -1, 0, 1, 2, 3, 2, -1],
+    }
+    plant modes = [money.Rounding.HalfEven, money.Rounding.HalfUp, money.Rounding.HalfDown, money.Rounding.Down, money.Rounding.Up, money.Rounding.Floor, money.Rounding.Ceiling]
+    plant names = ["HalfEven", "HalfUp", "HalfDown", "Down", "Up", "Floor", "Ceiling"]
+    for k, mode in modes.enumerate() {
+        for i, n in inputs.enumerate() {
+            plant got = money.Money(n, "USD").multiply_fraction(1, 10, mode).minor
+            plant expected = want[names[k]][i]
+            assert(got == expected, "{names[k]}: {n}/10 is {got}, want {expected}")
+        }
+    }
+}
+
+branch test_allocate_keeps_every_cent() {
+    plant parts = usd("100").allocate([70, 20, 10])
+    assert(parts == [usd("70"), usd("20"), usd("10")])
+    plant odd = money.Money(5, "USD").allocate([1, 1])
+    assert(odd[0].minor == 3 and odd[1].minor == 2, "{odd}")
+    plant neg = money.Money(-5, "USD").allocate([1, 1])
+    assert(neg[0].minor == -3 and neg[1].minor == -2, "{neg}")
+    plant uneven = money.Money(100, "USD").allocate([1, 1, 1, 0])
+    assert(uneven[3].is_zero() and uneven[0].minor == 34, "{uneven}")
+    # Largest remainder: 1/6, 2/6, 3/6 of 5 cents is 0.83, 1.67, 2.5.
+    plant lr = money.Money(5, "USD").allocate([1, 2, 3])
+    assert(lr[0].minor == 1 and lr[1].minor == 2 and lr[2].minor == 2, "{lr}")
+    for total in [0, 1, 7, 99, 1001, 123457] {
+        for ratios in [[1, 2], [3, 3, 3], [5, 0, 7, 1], [100]] {
+            plant got = money.Money(total, "EUR").allocate(ratios)
+            assert(money.sum(got, "EUR").minor == total, "{total} by {ratios} is {got}")
+        }
+    }
+}
+
+branch test_allocate_errors() {
+    assert(test.throws(() => {
+        usd("1").allocate([])
+    }) is ValueError)
+    assert(test.throws(() => {
+        usd("1").allocate([0, 0])
+    }) is ValueError)
+    assert(test.throws(() => {
+        usd("1").allocate([1, -1])
+    }) is ValueError)
+    assert(test.throws(() => {
+        usd("1").split(0)
+    }) is ValueError)
+}
+
+branch test_split() {
+    plant parts = money.of("100", "EUR").split(3)
+    assert(parts == [money.of("33.34", "EUR"), money.of("33.33", "EUR"), money.of("33.33", "EUR")], "{parts}")
+    assert(len(money.Money(1, "JPY").split(4)) == 4)
+}
+
+branch test_amount_text() {
+    assert(usd("1234.5").amount() == "1234.50")
+    assert(usd("-0.05").amount() == "-0.05")
+    assert(usd("0").amount() == "0.00")
+    assert(money.of("1235", "JPY").amount() == "1235")
+    assert(money.Money(-1, "KWD").amount() == "-0.001")
+    assert(str(usd("12.34")) == "12.34 USD")
+}
+
+branch test_format_by_currency() {
+    plant cases: map[str, str] = {
+        "USD 1234.56": "$1,234.56",
+        "USD -1234.56": "-$1,234.56",
+        "USD 0.5": "$0.50",
+        "USD 1000000": "$1,000,000.00",
+        "EUR 1234.56": "1.234,56 €",
+        "EUR -0.5": "-0,50 €",
+        "GBP 999.99": "£999.99",
+        "JPY 1235": "¥1,235",
+        "INR 1234567": "₹12,34,567.00",
+        "INR 123": "₹123.00",
+        "INR 12345": "₹12,345.00",
+        "CHF 1234.5": "CHF 1'234.50",
+        "SEK 1234.5": "1 234,50 kr",
+        "BRL 1234.5": "R$ 1.234,50",
+        "KWD 1234.5": "KWD 1,234.500",
+        "CAD 12": "CA$12.00",
+    }
+    for input, want in cases {
+        plant parts = input.split(" ")
+        plant got = money.of(parts[1], parts[0]).format()
+        assert(got == want, "{input} formats as {got}, want {want}")
+    }
+}
+
+branch test_format_options() {
+    assert(usd("-5").format(accounting: good) == "($5.00)")
+    assert(usd("1234.5").format(symbol: bad) == "1,234.50")
+    assert(money.of("1234.5", "EUR").format(symbol: bad) == "1.234,50")
+    assert(money.of("1234.5", "EUR").format_code() == "EUR 1,234.50")
+    assert(money.of("-0.5", "USD").format_code() == "USD -0.50")
+}
+
+branch test_define_currency() {
+    money.define(money.Currency("XPL", 4, "℗", symbol_first: bad, space: good))
+    plant p = money.of("1.2345", "XPL")
+    assert(p.minor == 12345)
+    assert(p.format() == "1.2345 ℗", p.format())
+    assert(test.throws(() => {
+        money.define(money.Currency("pl", 2, "x"))
+    }) is ValueError)
+    assert(test.throws(() => {
+        money.define(money.Currency("ABC", 9, "x"))
+    }) is ValueError)
+}
+
+branch test_sum() {
+    assert(money.sum([usd("1.10"), usd("2.20"), usd("3.30")], "USD") == usd("6.60"))
+    assert(money.sum([], "USD").is_zero())
+}

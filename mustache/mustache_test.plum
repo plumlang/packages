@@ -1,0 +1,115 @@
+seed test
+seed ./mustache
+
+branch test_readme_example() {
+    plant data: Json = {"name": "Ada", "langs": ["Plum", "C"]}
+    assert(mustache.render("Hi \{\{name\}\}!\{\{#langs\}\} \{\{.\}\}\{\{/langs\}\}", data) == "Hi Ada! Plum C")
+}
+
+branch test_escaping() {
+    plant data: Json = {"x": "<a href=\"/\">Tom & Jerry's</a>"}
+    assert(mustache.render("\{\{x\}\}", data) == "&lt;a href=&quot;/&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;")
+    assert(mustache.render("\{\{\{x\}\}\}", data) == "<a href=\"/\">Tom & Jerry's</a>")
+    assert(mustache.render("\{\{& x \}\}", data) == "<a href=\"/\">Tom & Jerry's</a>")
+    assert(mustache.escape_html("a<b") == "a&lt;b")
+}
+
+branch test_values_as_text() {
+    plant data: Json = {"t": good, "f": bad, "n": none, "i": 42, "x": 2.5, "l": [1, 2], "m": {"k": "v"}}
+    plant got = mustache.render("\{\{t\}\} \{\{f\}\} [\{\{n\}\}] \{\{i\}\} \{\{x\}\} \{\{\{l\}\}\} \{\{\{m\}\}\}", data)
+    assert(got == "true false [] 42 2.5 [1,2] \{\"k\":\"v\"\}", got)
+}
+
+branch test_falsey_values() {
+    plant data: Json = {"empty": "", "zero": 0, "nothing": none, "no": bad, "none_list": [], "map": {:}}
+    plant t = "\{\{#empty\}\}E\{\{/empty\}\}\{\{#zero\}\}Z\{\{/zero\}\}\{\{#nothing\}\}N\{\{/nothing\}\}\{\{#no\}\}B\{\{/no\}\}\{\{#none_list\}\}L\{\{/none_list\}\}\{\{#map\}\}M\{\{/map\}\}"
+    assert(mustache.render(t, data) == "ZM", mustache.render(t, data))
+    plant inv = "\{\{^empty\}\}e\{\{/empty\}\}\{\{^zero\}\}z\{\{/zero\}\}\{\{^missing\}\}m\{\{/missing\}\}"
+    assert(mustache.render(inv, data) == "em")
+    plant falsey: Json = ""
+    assert(mustache.is_falsey(falsey))
+}
+
+branch test_compiled_template_renders_many_times() {
+    plant t = mustache.compile("\{\{#items\}\}- \{\{name\}\}: \{\{price\}\}\n\{\{/items\}\}")
+    plant a: Json = {"items": [{"name": "plum", "price": 3}, {"name": "pear", "price": 2}]}
+    plant b: Json = {"items": []}
+    assert(t.render(a) == "- plum: 3\n- pear: 2\n", t.render(a))
+    assert(t.render(b) == "")
+}
+
+branch test_partials_and_indentation() {
+    plant partials: map[str, str] = {"item": "<li>\{\{.\}\}</li>\n"}
+    plant data: Json = {"xs": ["a", "b"]}
+    plant got = mustache.render("<ul>\n\{\{#xs\}\}\n  \{\{>item\}\}\n\{\{/xs\}\}\n</ul>\n", data, partials)
+    assert(got == "<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>\n", got)
+}
+
+branch test_recursive_partial() {
+    plant partials: map[str, str] = {"node": "\{\{name\}\}(\{\{#kids\}\}\{\{>node\}\}\{\{/kids\}\})"}
+    plant data: Json = {"name": "a", "kids": [{"name": "b", "kids": []}, {"name": "c", "kids": [{"name": "d", "kids": []}]}]}
+    assert(mustache.render("\{\{>node\}\}", data, partials) == "a(b()c(d()))")
+}
+
+branch test_endless_partial_recursion_is_an_error() {
+    plant partials: map[str, str] = {"loop": "x\{\{>loop\}\}"}
+    plant e = test.throws(() => {
+        mustache.render("\{\{>loop\}\}", {:}, partials)
+    })
+    assert(e is mustache.TemplateError, "got a {type_of(e)}: {e.message}")
+}
+
+branch test_set_delimiters() {
+    plant data: Json = {"name": "Ada"}
+    assert(mustache.render("\{\{=<% %>=\}\}Hi <%name%>, \{\{name\}\}", data) == "Hi Ada, \{\{name\}\}")
+}
+
+branch test_unclosed_section() {
+    plant e = test.throws(() => {
+        mustache.compile("a\n\{\{#list\}\}\nb")
+    })
+    assert(e is mustache.TemplateError, "got a {type_of(e)}")
+    assert(e is ValueError)
+    assert(e.message.contains("'list' is not closed"), e.message)
+}
+
+branch test_mismatched_close() {
+    plant e = test.throws(() => {
+        mustache.compile("\{\{#a\}\}\n\n\{\{/b\}\}")
+    })
+    assert(e.message.contains("line 3"), e.message)
+    assert(e.message.contains("opened on line 1"), e.message)
+    plant stray = test.throws(() => {
+        mustache.compile("\{\{/b\}\}")
+    })
+    assert(stray.message.contains("isn't open"), stray.message)
+}
+
+branch test_unclosed_tag() {
+    plant e = test.throws(() => {
+        mustache.compile("one\ntwo \{\{name")
+    })
+    assert(e is mustache.TemplateError)
+    assert(e.message.contains("line 2"), e.message)
+}
+
+branch test_bad_set_delimiters() {
+    assert(test.throws(() => {
+        mustache.compile("\{\{=<%=\}\}")
+    }) is mustache.TemplateError)
+}
+
+branch test_empty_tag() {
+    assert(test.throws(() => {
+        mustache.compile("\{\{ \}\}")
+    }) is mustache.TemplateError)
+}
+
+branch test_missing_values_render_nothing() {
+    assert(mustache.render("[\{\{a.b.c\}\}][\{\{x\}\}]", {:}) == "[][]")
+}
+
+branch test_unicode() {
+    plant data: Json = {"name": "Zoë 🍑"}
+    assert(mustache.render("¡Hola \{\{name\}\}!", data) == "¡Hola Zoë 🍑!")
+}
