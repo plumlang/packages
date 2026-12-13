@@ -1,0 +1,877 @@
+## heap: binary heaps and priority queues.
+##
+## Plumlang 2.3 has no generic trees, so there is one heap tree per item
+## type: `Heap` (int), `FloatHeap` (float) and `StrHeap` (str), with the
+## same methods, and `PriorityQueue` for any plain data (`Json`) with a
+## float priority. Each orders its values with a comparator, `before`.
+##
+## ```plum
+## seed heap
+## plant h = heap.from_ints([5, 1, 4, 2])
+## drop(h.pop(), h.pop())                 # 1 2
+## plant tasks = heap.PriorityQueue()
+## tasks.push("write tests", 2.0)
+## tasks.push("fix the bug", 1.0)
+## drop(tasks.pop().value)                # fix the bug
+## ```
+
+# A declared function, not a lambda: a lambda as a field default
+# crashes plum 2.3.0 when the tree is made inside a function.
+branch _int_less(a: int, b: int) -> bool => a < b
+
+## A binary heap of `int` values. Which value comes out first is decided
+## by `before`: `before(a, b)` is good when `a` should come out before `b`.
+## The default, `(a, b) => a < b`, makes a min-heap; `heap.ints(max: good)`
+## or `(a, b) => a > b` makes a max-heap.
+tree Heap {
+    ## good when `a` should come out of the heap before `b`.
+    before: (int, int) -> bool = _int_less
+    _items: list[int] = []
+
+    ## How many values the heap holds.
+    branch len() -> int => len(self._items)
+
+    ## Is the heap empty?
+    branch is_empty() -> bool => len(self._items) == 0
+
+    ## Add a value, in O(log n).
+    branch push(value: int) {
+        self._items.push(value)
+        self._up(len(self._items) - 1)
+    }
+
+    ## Add every value of `values`. When they are more than the heap
+    ## holds, the heap is rebuilt in O(n) (heapify) instead of pushing
+    ## them one by one.
+    branch push_all(values: list[int]) {
+        if len(values) <= len(self._items) {
+            for v in values {
+                self.push(v)
+            }
+            return
+        }
+        for v in values {
+            self._items.push(v)
+        }
+        plant i = len(self._items) // 2 - 1
+        while i >= 0 {
+            self._down(i)
+            i -= 1
+        }
+    }
+
+    ## The value that comes out next, without taking it out; `none` when
+    ## the heap is empty.
+    branch peek() -> int? {
+        if len(self._items) == 0 {
+            return none
+        }
+        return self._items[0]
+    }
+
+    ## Take out the value that comes first, in O(log n). Throws an
+    ## `IndexError` when the heap is empty (see `try_pop`).
+    branch pop() -> int {
+        if len(self._items) == 0 {
+            throw IndexError("heap.pop: the heap is empty")
+        }
+        plant top = self._items[0]
+        plant last = self._items.pop()
+        if len(self._items) > 0 {
+            self._items[0] = last
+            self._down(0)
+        }
+        return top
+    }
+
+    ## Take out the value that comes first, or `none` when the heap is empty.
+    branch try_pop() -> int? {
+        if len(self._items) == 0 {
+            return none
+        }
+        return self.pop()
+    }
+
+    ## Push `value`, then pop: the first of `value` and the heap's values.
+    ## Faster than `push` then `pop`, and works on an empty heap.
+    branch push_pop(value: int) -> int {
+        if len(self._items) == 0 or not self.before(self._items[0], value) {
+            return value
+        }
+        plant top = self._items[0]
+        self._items[0] = value
+        self._down(0)
+        return top
+    }
+
+    ## Pop, then push `value`: the heap keeps its size. Throws an
+    ## `IndexError` when the heap is empty.
+    branch replace(value: int) -> int {
+        if len(self._items) == 0 {
+            throw IndexError("heap.replace: the heap is empty")
+        }
+        plant top = self._items[0]
+        self._items[0] = value
+        self._down(0)
+        return top
+    }
+
+    ## Remove every value.
+    branch clear() {
+        self._items.clear()
+    }
+
+    ## The values in the heap's internal order (a copy): the first is the
+    ## one `peek` gives, the rest are in no useful order.
+    branch to_list() -> list[int] => self._items
+
+    ## The values in the order they would come out, without changing the
+    ## heap. O(n log n).
+    branch sorted() -> list[int] {
+        plant copy = Heap(self.before, self._items)
+        plant out: list[int] = []
+        while len(copy._items) > 0 {
+            out.push(copy.pop())
+        }
+        return out
+    }
+
+    ## Take every value out, in order: the heap is empty afterwards.
+    branch drain() -> list[int] {
+        plant out: list[int] = []
+        while len(self._items) > 0 {
+            out.push(self.pop())
+        }
+        return out
+    }
+
+    ## Is the heap property true everywhere? For tests; it is always good
+    ## unless `before` is inconsistent.
+    branch is_valid() -> bool {
+        for i in 1..len(self._items) {
+            if self.before(self._items[i], self._items[(i - 1) // 2]) {
+                return bad
+            }
+        }
+        return good
+    }
+
+    branch to_str() -> str => "Heap({len(self._items)} values)"
+
+    branch _up(start: int) {
+        plant i = start
+        plant item = self._items[i]
+        while i > 0 {
+            plant parent = (i - 1) // 2
+            if not self.before(item, self._items[parent]) {
+                break
+            }
+            self._items[i] = self._items[parent]
+            i = parent
+        }
+        self._items[i] = item
+    }
+
+    branch _down(start: int) {
+        plant n = len(self._items)
+        plant i = start
+        plant item = self._items[i]
+        while good {
+            plant child = 2 * i + 1
+            if child >= n {
+                break
+            }
+            if child + 1 < n and self.before(self._items[child + 1], self._items[child]) {
+                child += 1
+            }
+            if not self.before(self._items[child], item) {
+                break
+            }
+            self._items[i] = self._items[child]
+            i = child
+        }
+        self._items[i] = item
+    }
+}
+
+## An empty heap of `int` values: a min-heap, or a max-heap when `max`
+## is good.
+branch ints(max: bool = bad) -> Heap {
+    if max {
+        return Heap((a, b) => a > b)
+    }
+    return Heap()
+}
+
+## A heap holding `values`, built in O(n) (heapify): a min-heap, or a
+## max-heap when `max` is good.
+branch from_ints(values: list[int], max: bool = bad) -> Heap {
+    plant h = ints(max: max)
+    h.push_all(values)
+    return h
+}
+
+## A heap holding `values`, built in O(n), ordered by `before` (see
+## `Heap.before`).
+branch ints_by(values: list[int], before: (int, int) -> bool) -> Heap {
+    plant h = Heap(before)
+    h.push_all(values)
+    return h
+}
+
+## The `n` smallest of `values`, smallest first (all of them, sorted,
+## when there are fewer than `n`). O(len(values) log n).
+branch smallest_ints(values: list[int], n: int) -> list[int] {
+    if n <= 0 {
+        return []
+    }
+    plant keep = ints(max: good)
+    for v in values {
+        if keep.len() < n {
+            keep.push(v)
+        } else if v < (keep.peek() ?? v) {
+            keep.replace(v)
+        }
+    }
+    plant out = keep.drain()
+    out.reverse()
+    return out
+}
+
+## The `n` largest of `values`, largest first (all of them, sorted, when
+## there are fewer than `n`). O(len(values) log n).
+branch largest_ints(values: list[int], n: int) -> list[int] {
+    if n <= 0 {
+        return []
+    }
+    plant keep = ints()
+    for v in values {
+        if keep.len() < n {
+            keep.push(v)
+        } else if v > (keep.peek() ?? v) {
+            keep.replace(v)
+        }
+    }
+    plant out = keep.drain()
+    out.reverse()
+    return out
+}
+
+# A declared function, not a lambda: a lambda as a field default
+# crashes plum 2.3.0 when the tree is made inside a function.
+branch _float_less(a: float, b: float) -> bool => a < b
+
+## A binary heap of `float` values. Which value comes out first is decided
+## by `before`: `before(a, b)` is good when `a` should come out before `b`.
+## The default, `(a, b) => a < b`, makes a min-heap; `heap.floats(max: good)`
+## or `(a, b) => a > b` makes a max-heap.
+tree FloatHeap {
+    ## good when `a` should come out of the heap before `b`.
+    before: (float, float) -> bool = _float_less
+    _items: list[float] = []
+
+    ## How many values the heap holds.
+    branch len() -> int => len(self._items)
+
+    ## Is the heap empty?
+    branch is_empty() -> bool => len(self._items) == 0
+
+    ## Add a value, in O(log n).
+    branch push(value: float) {
+        self._items.push(value)
+        self._up(len(self._items) - 1)
+    }
+
+    ## Add every value of `values`. When they are more than the heap
+    ## holds, the heap is rebuilt in O(n) (heapify) instead of pushing
+    ## them one by one.
+    branch push_all(values: list[float]) {
+        if len(values) <= len(self._items) {
+            for v in values {
+                self.push(v)
+            }
+            return
+        }
+        for v in values {
+            self._items.push(v)
+        }
+        plant i = len(self._items) // 2 - 1
+        while i >= 0 {
+            self._down(i)
+            i -= 1
+        }
+    }
+
+    ## The value that comes out next, without taking it out; `none` when
+    ## the heap is empty.
+    branch peek() -> float? {
+        if len(self._items) == 0 {
+            return none
+        }
+        return self._items[0]
+    }
+
+    ## Take out the value that comes first, in O(log n). Throws an
+    ## `IndexError` when the heap is empty (see `try_pop`).
+    branch pop() -> float {
+        if len(self._items) == 0 {
+            throw IndexError("heap.pop: the heap is empty")
+        }
+        plant top = self._items[0]
+        plant last = self._items.pop()
+        if len(self._items) > 0 {
+            self._items[0] = last
+            self._down(0)
+        }
+        return top
+    }
+
+    ## Take out the value that comes first, or `none` when the heap is empty.
+    branch try_pop() -> float? {
+        if len(self._items) == 0 {
+            return none
+        }
+        return self.pop()
+    }
+
+    ## Push `value`, then pop: the first of `value` and the heap's values.
+    ## Faster than `push` then `pop`, and works on an empty heap.
+    branch push_pop(value: float) -> float {
+        if len(self._items) == 0 or not self.before(self._items[0], value) {
+            return value
+        }
+        plant top = self._items[0]
+        self._items[0] = value
+        self._down(0)
+        return top
+    }
+
+    ## Pop, then push `value`: the heap keeps its size. Throws an
+    ## `IndexError` when the heap is empty.
+    branch replace(value: float) -> float {
+        if len(self._items) == 0 {
+            throw IndexError("heap.replace: the heap is empty")
+        }
+        plant top = self._items[0]
+        self._items[0] = value
+        self._down(0)
+        return top
+    }
+
+    ## Remove every value.
+    branch clear() {
+        self._items.clear()
+    }
+
+    ## The values in the heap's internal order (a copy): the first is the
+    ## one `peek` gives, the rest are in no useful order.
+    branch to_list() -> list[float] => self._items
+
+    ## The values in the order they would come out, without changing the
+    ## heap. O(n log n).
+    branch sorted() -> list[float] {
+        plant copy = FloatHeap(self.before, self._items)
+        plant out: list[float] = []
+        while len(copy._items) > 0 {
+            out.push(copy.pop())
+        }
+        return out
+    }
+
+    ## Take every value out, in order: the heap is empty afterwards.
+    branch drain() -> list[float] {
+        plant out: list[float] = []
+        while len(self._items) > 0 {
+            out.push(self.pop())
+        }
+        return out
+    }
+
+    ## Is the heap property true everywhere? For tests; it is always good
+    ## unless `before` is inconsistent.
+    branch is_valid() -> bool {
+        for i in 1..len(self._items) {
+            if self.before(self._items[i], self._items[(i - 1) // 2]) {
+                return bad
+            }
+        }
+        return good
+    }
+
+    branch to_str() -> str => "FloatHeap({len(self._items)} values)"
+
+    branch _up(start: int) {
+        plant i = start
+        plant item = self._items[i]
+        while i > 0 {
+            plant parent = (i - 1) // 2
+            if not self.before(item, self._items[parent]) {
+                break
+            }
+            self._items[i] = self._items[parent]
+            i = parent
+        }
+        self._items[i] = item
+    }
+
+    branch _down(start: int) {
+        plant n = len(self._items)
+        plant i = start
+        plant item = self._items[i]
+        while good {
+            plant child = 2 * i + 1
+            if child >= n {
+                break
+            }
+            if child + 1 < n and self.before(self._items[child + 1], self._items[child]) {
+                child += 1
+            }
+            if not self.before(self._items[child], item) {
+                break
+            }
+            self._items[i] = self._items[child]
+            i = child
+        }
+        self._items[i] = item
+    }
+}
+
+## An empty heap of `float` values: a min-heap, or a max-heap when `max`
+## is good.
+branch floats(max: bool = bad) -> FloatHeap {
+    if max {
+        return FloatHeap((a, b) => a > b)
+    }
+    return FloatHeap()
+}
+
+## A heap holding `values`, built in O(n) (heapify): a min-heap, or a
+## max-heap when `max` is good.
+branch from_floats(values: list[float], max: bool = bad) -> FloatHeap {
+    plant h = floats(max: max)
+    h.push_all(values)
+    return h
+}
+
+## A heap holding `values`, built in O(n), ordered by `before` (see
+## `FloatHeap.before`).
+branch floats_by(values: list[float], before: (float, float) -> bool) -> FloatHeap {
+    plant h = FloatHeap(before)
+    h.push_all(values)
+    return h
+}
+
+## The `n` smallest of `values`, smallest first (all of them, sorted,
+## when there are fewer than `n`). O(len(values) log n).
+branch smallest_floats(values: list[float], n: int) -> list[float] {
+    if n <= 0 {
+        return []
+    }
+    plant keep = floats(max: good)
+    for v in values {
+        if keep.len() < n {
+            keep.push(v)
+        } else if v < (keep.peek() ?? v) {
+            keep.replace(v)
+        }
+    }
+    plant out = keep.drain()
+    out.reverse()
+    return out
+}
+
+## The `n` largest of `values`, largest first (all of them, sorted, when
+## there are fewer than `n`). O(len(values) log n).
+branch largest_floats(values: list[float], n: int) -> list[float] {
+    if n <= 0 {
+        return []
+    }
+    plant keep = floats()
+    for v in values {
+        if keep.len() < n {
+            keep.push(v)
+        } else if v > (keep.peek() ?? v) {
+            keep.replace(v)
+        }
+    }
+    plant out = keep.drain()
+    out.reverse()
+    return out
+}
+
+# A declared function, not a lambda: a lambda as a field default
+# crashes plum 2.3.0 when the tree is made inside a function.
+branch _str_less(a: str, b: str) -> bool => a < b
+
+## A binary heap of `str` values. Which value comes out first is decided
+## by `before`: `before(a, b)` is good when `a` should come out before `b`.
+## The default, `(a, b) => a < b`, makes a min-heap; `heap.strs(max: good)`
+## or `(a, b) => a > b` makes a max-heap.
+tree StrHeap {
+    ## good when `a` should come out of the heap before `b`.
+    before: (str, str) -> bool = _str_less
+    _items: list[str] = []
+
+    ## How many values the heap holds.
+    branch len() -> int => len(self._items)
+
+    ## Is the heap empty?
+    branch is_empty() -> bool => len(self._items) == 0
+
+    ## Add a value, in O(log n).
+    branch push(value: str) {
+        self._items.push(value)
+        self._up(len(self._items) - 1)
+    }
+
+    ## Add every value of `values`. When they are more than the heap
+    ## holds, the heap is rebuilt in O(n) (heapify) instead of pushing
+    ## them one by one.
+    branch push_all(values: list[str]) {
+        if len(values) <= len(self._items) {
+            for v in values {
+                self.push(v)
+            }
+            return
+        }
+        for v in values {
+            self._items.push(v)
+        }
+        plant i = len(self._items) // 2 - 1
+        while i >= 0 {
+            self._down(i)
+            i -= 1
+        }
+    }
+
+    ## The value that comes out next, without taking it out; `none` when
+    ## the heap is empty.
+    branch peek() -> str? {
+        if len(self._items) == 0 {
+            return none
+        }
+        return self._items[0]
+    }
+
+    ## Take out the value that comes first, in O(log n). Throws an
+    ## `IndexError` when the heap is empty (see `try_pop`).
+    branch pop() -> str {
+        if len(self._items) == 0 {
+            throw IndexError("heap.pop: the heap is empty")
+        }
+        plant top = self._items[0]
+        plant last = self._items.pop()
+        if len(self._items) > 0 {
+            self._items[0] = last
+            self._down(0)
+        }
+        return top
+    }
+
+    ## Take out the value that comes first, or `none` when the heap is empty.
+    branch try_pop() -> str? {
+        if len(self._items) == 0 {
+            return none
+        }
+        return self.pop()
+    }
+
+    ## Push `value`, then pop: the first of `value` and the heap's values.
+    ## Faster than `push` then `pop`, and works on an empty heap.
+    branch push_pop(value: str) -> str {
+        if len(self._items) == 0 or not self.before(self._items[0], value) {
+            return value
+        }
+        plant top = self._items[0]
+        self._items[0] = value
+        self._down(0)
+        return top
+    }
+
+    ## Pop, then push `value`: the heap keeps its size. Throws an
+    ## `IndexError` when the heap is empty.
+    branch replace(value: str) -> str {
+        if len(self._items) == 0 {
+            throw IndexError("heap.replace: the heap is empty")
+        }
+        plant top = self._items[0]
+        self._items[0] = value
+        self._down(0)
+        return top
+    }
+
+    ## Remove every value.
+    branch clear() {
+        self._items.clear()
+    }
+
+    ## The values in the heap's internal order (a copy): the first is the
+    ## one `peek` gives, the rest are in no useful order.
+    branch to_list() -> list[str] => self._items
+
+    ## The values in the order they would come out, without changing the
+    ## heap. O(n log n).
+    branch sorted() -> list[str] {
+        plant copy = StrHeap(self.before, self._items)
+        plant out: list[str] = []
+        while len(copy._items) > 0 {
+            out.push(copy.pop())
+        }
+        return out
+    }
+
+    ## Take every value out, in order: the heap is empty afterwards.
+    branch drain() -> list[str] {
+        plant out: list[str] = []
+        while len(self._items) > 0 {
+            out.push(self.pop())
+        }
+        return out
+    }
+
+    ## Is the heap property true everywhere? For tests; it is always good
+    ## unless `before` is inconsistent.
+    branch is_valid() -> bool {
+        for i in 1..len(self._items) {
+            if self.before(self._items[i], self._items[(i - 1) // 2]) {
+                return bad
+            }
+        }
+        return good
+    }
+
+    branch to_str() -> str => "StrHeap({len(self._items)} values)"
+
+    branch _up(start: int) {
+        plant i = start
+        plant item = self._items[i]
+        while i > 0 {
+            plant parent = (i - 1) // 2
+            if not self.before(item, self._items[parent]) {
+                break
+            }
+            self._items[i] = self._items[parent]
+            i = parent
+        }
+        self._items[i] = item
+    }
+
+    branch _down(start: int) {
+        plant n = len(self._items)
+        plant i = start
+        plant item = self._items[i]
+        while good {
+            plant child = 2 * i + 1
+            if child >= n {
+                break
+            }
+            if child + 1 < n and self.before(self._items[child + 1], self._items[child]) {
+                child += 1
+            }
+            if not self.before(self._items[child], item) {
+                break
+            }
+            self._items[i] = self._items[child]
+            i = child
+        }
+        self._items[i] = item
+    }
+}
+
+## An empty heap of `str` values: a min-heap, or a max-heap when `max`
+## is good.
+branch strs(max: bool = bad) -> StrHeap {
+    if max {
+        return StrHeap((a, b) => a > b)
+    }
+    return StrHeap()
+}
+
+## A heap holding `values`, built in O(n) (heapify): a min-heap, or a
+## max-heap when `max` is good.
+branch from_strs(values: list[str], max: bool = bad) -> StrHeap {
+    plant h = strs(max: max)
+    h.push_all(values)
+    return h
+}
+
+## A heap holding `values`, built in O(n), ordered by `before` (see
+## `StrHeap.before`).
+branch strs_by(values: list[str], before: (str, str) -> bool) -> StrHeap {
+    plant h = StrHeap(before)
+    h.push_all(values)
+    return h
+}
+
+## The `n` smallest of `values`, smallest first (all of them, sorted,
+## when there are fewer than `n`). O(len(values) log n).
+branch smallest_strs(values: list[str], n: int) -> list[str] {
+    if n <= 0 {
+        return []
+    }
+    plant keep = strs(max: good)
+    for v in values {
+        if keep.len() < n {
+            keep.push(v)
+        } else if v < (keep.peek() ?? v) {
+            keep.replace(v)
+        }
+    }
+    plant out = keep.drain()
+    out.reverse()
+    return out
+}
+
+## The `n` largest of `values`, largest first (all of them, sorted, when
+## there are fewer than `n`). O(len(values) log n).
+branch largest_strs(values: list[str], n: int) -> list[str] {
+    if n <= 0 {
+        return []
+    }
+    plant keep = strs()
+    for v in values {
+        if keep.len() < n {
+            keep.push(v)
+        } else if v > (keep.peek() ?? v) {
+            keep.replace(v)
+        }
+    }
+    plant out = keep.drain()
+    out.reverse()
+    return out
+}
+
+## One item of a `PriorityQueue`: its value, its priority, and `seq`, the
+## order it was pushed in (0 for the first), which breaks ties.
+tree Entry {
+    ## The value pushed.
+    value: Json
+    ## Its priority.
+    priority: float
+    ## How many items were pushed before it: among equal priorities the
+    ## smaller `seq` comes out first.
+    seq: int
+
+    branch to_str() -> str => "Entry({self.value}, {self.priority})"
+}
+
+## A priority queue of plain data (`Json`: numbers, strings, lists, maps,
+## or tree objects, which `Json` keeps as their fields). The lowest
+## priority comes out first, or the highest when `max` is good; equal
+## priorities come out in the order they went in (first in, first out).
+tree PriorityQueue {
+    ## Highest priority first instead of lowest?
+    max: bool = bad
+    _items: list[Entry] = []
+    _pushed: int = 0
+
+    ## How many items the queue holds.
+    branch len() -> int => len(self._items)
+
+    ## Is the queue empty?
+    branch is_empty() -> bool => len(self._items) == 0
+
+    ## Add `value` with `priority`, in O(log n). Throws a `ValueError` if
+    ## the priority is NAN, which can't be ordered.
+    branch push(value: Json, priority: float) {
+        if priority != priority {
+            throw ValueError("heap.PriorityQueue.push: the priority is NAN")
+        }
+        self._items.push(Entry(value, priority, self._pushed))
+        self._pushed += 1
+        self._up(len(self._items) - 1)
+    }
+
+    ## The item that comes out next, without taking it out; `none` when
+    ## the queue is empty.
+    branch peek() -> Entry? {
+        if len(self._items) == 0 {
+            return none
+        }
+        return self._items[0]
+    }
+
+    ## Take out the item that comes first, in O(log n). Throws an
+    ## `IndexError` when the queue is empty (see `try_pop`).
+    branch pop() -> Entry {
+        if len(self._items) == 0 {
+            throw IndexError("heap.PriorityQueue.pop: the queue is empty")
+        }
+        plant top = self._items[0]
+        plant last = self._items.pop()
+        if len(self._items) > 0 {
+            self._items[0] = last
+            self._down(0)
+        }
+        return top
+    }
+
+    ## Take out the item that comes first, or `none` when the queue is empty.
+    branch try_pop() -> Entry? {
+        if len(self._items) == 0 {
+            return none
+        }
+        return self.pop()
+    }
+
+    ## Remove every item. `seq` keeps counting.
+    branch clear() {
+        self._items.clear()
+    }
+
+    ## Take every item out, in order: the queue is empty afterwards.
+    branch drain() -> list[Entry] {
+        plant out: list[Entry] = []
+        while len(self._items) > 0 {
+            out.push(self.pop())
+        }
+        return out
+    }
+
+    branch to_str() -> str => "PriorityQueue({len(self._items)} items)"
+
+    branch _before(a: Entry, b: Entry) -> bool {
+        if a.priority != b.priority {
+            if self.max {
+                return a.priority > b.priority
+            }
+            return a.priority < b.priority
+        }
+        return a.seq < b.seq
+    }
+
+    branch _up(start: int) {
+        plant i = start
+        plant item = self._items[i]
+        while i > 0 {
+            plant parent = (i - 1) // 2
+            if not self._before(item, self._items[parent]) {
+                break
+            }
+            self._items[i] = self._items[parent]
+            i = parent
+        }
+        self._items[i] = item
+    }
+
+    branch _down(start: int) {
+        plant n = len(self._items)
+        plant i = start
+        plant item = self._items[i]
+        while good {
+            plant child = 2 * i + 1
+            if child >= n {
+                break
+            }
+            if child + 1 < n and self._before(self._items[child + 1], self._items[child]) {
+                child += 1
+            }
+            if not self._before(self._items[child], item) {
+                break
+            }
+            self._items[i] = self._items[child]
+            i = child
+        }
+        self._items[i] = item
+    }
+}

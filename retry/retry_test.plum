@@ -1,0 +1,222 @@
+seed test
+seed ./retry
+
+tree Flaky : Error {
+    code: int = 503
+}
+
+# A fake clock and sleeper, shared through a tree.
+tree Fake {
+    now: float = 0.0
+    waits: list[float] = []
+    calls: int = 0
+    log: list[str] = []
+
+    branch sleep(seconds: float) {
+        self.waits.push(seconds)
+        self.now += seconds
+    }
+
+    branch clock() -> float => self.now
+}
+
+branch _policy(fake: Fake, attempts: int = 5) -> retry.Policy {
+    return retry.Policy(max_attempts: attempts, jitter: retry.Jitter.Off, sleep: (s) => fake.sleep(s), clock: () => fake.clock())
+}
+
+branch _fails(fake: Fake, times: int) -> () -> str {
+    return () => {
+        fake.calls += 1
+        if fake.calls <= times {
+            throw Flaky("try {fake.calls} failed")
+        }
+        return "ok after {fake.calls}"
+    }
+}
+
+branch test_succeeds_first_time_without_waiting() {
+    plant fake = Fake()
+    plant got = retry.run_str(_fails(fake, 0), _policy(fake))
+    assert(got == "ok after 1")
+    assert(len(fake.waits) == 0)
+}
+
+branch test_retries_with_exponential_backoff() {
+    plant fake = Fake()
+    plant got = retry.run_str(_fails(fake, 3), _policy(fake))
+    assert(got == "ok after 4", "got {got}")
+    assert(fake.waits == [0.1, 0.2, 0.4], "waits {fake.waits}")
+}
+
+branch test_gives_up_with_retry_error() {
+    plant fake = Fake()
+    plant e = test.throws(() => {
+        retry.run_str(_fails(fake, 100), _policy(fake, attempts: 3))
+    })
+    assert(e is retry.RetryError, "got {type_of(e)}")
+    assert(fake.calls == 3)
+    assert(len(fake.waits) == 2)
+    assert(e.message.contains("3 attempts") and e.message.contains("try 3 failed"), e.message)
+    try {
+        retry.run_str(_fails(Fake(), 100), _policy(Fake(), attempts: 2))
+    } catch r: retry.RetryError {
+        assert(r.attempts == 2)
+        assert(r.last is Flaky)
+        assert(r.last.message == "try 2 failed")
+    }
+}
+
+branch test_one_attempt_means_no_retry() {
+    plant fake = Fake()
+    plant e = test.throws(() => {
+        retry.run_str(_fails(fake, 1), _policy(fake, attempts: 1))
+    })
+    assert(e is retry.RetryError)
+    assert(fake.calls == 1)
+}
+
+branch test_retry_on_rejects_error_immediately() {
+    plant fake = Fake()
+    plant p = _policy(fake)
+    p.retry_on = retry.only(["NetError"])
+    plant e = test.throws(() => {
+        retry.run_str(_fails(fake, 2), p)
+    })
+    assert(e is Flaky, "the error itself comes through: {type_of(e)}")
+    assert(fake.calls == 1)
+    p.retry_on = retry.only(["Flaky"])
+    fake.calls = 0
+    assert(retry.run_str(_fails(fake, 2), p) == "ok after 3")
+    p.retry_on = retry.except_for(["Flaky"])
+    fake.calls = 0
+    plant e2 = test.throws(() => {
+        retry.run_str(_fails(fake, 2), p)
+    })
+    assert(e2 is Flaky)
+}
+
+branch test_retry_on_can_look_at_fields_via_message() {
+    plant fake = Fake()
+    plant p = _policy(fake)
+    p.retry_on = (e) => not e.message.contains("fatal")
+    plant attempts = 0
+    plant e = test.throws(() => {
+        retry.run(() => {
+            attempts += 1
+            throw ValueError("fatal: bad input")
+        }, p)
+    })
+    assert(e is ValueError and attempts == 1)
+}
+
+branch test_max_delay_caps_waits() {
+    plant fake = Fake()
+    plant p = _policy(fake, attempts: 8)
+    p.initial_delay = 1.0
+    p.multiplier = 3.0
+    p.max_delay = 10.0
+    test.throws(() => {
+        retry.run_str(_fails(fake, 100), p)
+    })
+    assert(fake.waits == [1.0, 3.0, 9.0, 10.0, 10.0, 10.0, 10.0], "waits {fake.waits}")
+    assert(p.schedule() == fake.waits)
+}
+
+branch test_max_elapsed_stops_early() {
+    plant fake = Fake()
+    plant p = _policy(fake, attempts: 100)
+    p.initial_delay = 1.0
+    p.max_elapsed = 10.0
+    plant e = test.throws(() => {
+        retry.run_str(_fails(fake, 1000), p)
+    })
+    # waits 1 2 4 make 7 s; the next (8 s) would end at 15 s > 10 s
+    assert(fake.waits == [1.0, 2.0, 4.0], "waits {fake.waits}")
+    assert(fake.calls == 4)
+    assert(e is retry.RetryError and e.message.contains("out of time"), e.message)
+}
+
+branch test_on_retry_hook() {
+    plant fake = Fake()
+    plant p = _policy(fake)
+    p.on_retry = (attempt, err, wait) => {
+        fake.log.push("{attempt}: {err.message} (wait {wait})")
+    }
+    retry.run_str(_fails(fake, 2), p)
+    assert(fake.log == ["1: try 1 failed (wait 0.1)", "2: try 2 failed (wait 0.2)"], "{fake.log}")
+}
+
+branch test_jitter_full_and_equal() {
+    plant p = retry.Policy(initial_delay: 1.0, jitter: retry.Jitter.Full, random: () => 0.25)
+    assert(p.delay(1) == 0.25)
+    assert(p.delay(3) == 1.0, "a quarter of 4 s")
+    p.jitter = retry.Jitter.Equal
+    assert(p.delay(3) == 2.5, "half of 4 s plus a quarter of the other half")
+    p.random = () => 0.0
+    assert(p.delay(3) == 2.0)
+    p.jitter = retry.Jitter.Off
+    assert(p.delay(3) == 4.0)
+}
+
+branch test_jitter_decorrelated() {
+    plant p = retry.Policy(initial_delay: 1.0, max_delay: 20.0, jitter: retry.Jitter.Decorrelated, random: () => 0.5)
+    assert(p.delay(1, 0.0) == 1.0, "first: between 1 and max(1, 0)")
+    assert(p.delay(2, 4.0) == 6.5, "between 1 and 12")
+    assert(p.delay(3, 100.0) == 20.0, "capped")
+}
+
+branch test_default_jitter_stays_in_range() {
+    plant p = retry.Policy(initial_delay: 0.5)
+    for i in 1..=6 {
+        for k in 0..20 {
+            plant d = p.delay(i)
+            assert(d >= 0.0 and d <= p.backoff(i), "delay {d} for retry {i}")
+        }
+    }
+}
+
+branch test_constant_delay() {
+    plant p = retry.Policy(max_attempts: 4, initial_delay: 2.0, multiplier: 1.0)
+    assert(p.schedule() == [2.0, 2.0, 2.0])
+}
+
+branch test_invalid_policy() {
+    for p in [retry.Policy(max_attempts: 0), retry.Policy(initial_delay: -1.0), retry.Policy(multiplier: 0.5)] {
+        plant e = test.throws(() => {
+            retry.run(() => {
+                drop("never runs")
+            }, p)
+        })
+        assert(e is ValueError, "got {type_of(e)}")
+    }
+}
+
+branch test_typed_helpers() {
+    plant fake = Fake()
+    plant n = 0
+    plant got_int = retry.run_int(() => {
+        n += 1
+        if n < 2 {
+            throw Flaky("once")
+        }
+        return n * 10
+    }, _policy(fake))
+    assert(got_int == 20)
+    assert(retry.run_float(() => 1.5, _policy(fake)) == 1.5)
+    plant j = retry.run_json(() => {
+        plant v: Json = {"ok": good, "items": [1, 2]}
+        return v
+    }, _policy(fake))
+    assert(j.get("items").len() == 2)
+}
+
+branch test_run_with_real_sleep_is_short() {
+    plant count = 0
+    retry.run(() => {
+        count += 1
+        if count < 3 {
+            throw IOError("not yet")
+        }
+    }, retry.Policy(initial_delay: 0.001, max_delay: 0.002))
+    assert(count == 3)
+}

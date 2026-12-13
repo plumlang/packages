@@ -1,0 +1,10 @@
+[package]
+name = "heap"
+version = "1.0.0"
+entry = "heap.plum"
+description = "Binary heaps and priority queues: min, max or custom order, heapify in O(n), push, pop, peek, push_pop, n smallest and largest, and a stable priority queue"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["heap", "priority-queue", "data-structures", "sorting"]
+plum = ">=2.3"

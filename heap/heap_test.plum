@@ -1,0 +1,224 @@
+seed math
+seed test
+seed ./heap
+
+branch _random_ints(n: int, seed_value: int) -> list[int] {
+    math.seed_random(seed_value)
+    plant out: list[int] = []
+    for i in 0..n {
+        out.push(math.random_int(-1000, 1000))
+    }
+    return out
+}
+
+branch test_min_heap_pops_in_order() {
+    plant h = heap.ints()
+    for v in [5, 3, 8, 1, 9, 2, 7] {
+        h.push(v)
+    }
+    assert(h.len() == 7)
+    plant out: list[int] = []
+    while not h.is_empty() {
+        out.push(h.pop())
+    }
+    assert(out == [1, 2, 3, 5, 7, 8, 9], "got {out}")
+}
+
+branch test_max_heap() {
+    plant h = heap.ints(max: good)
+    h.push_all([5, 3, 8, 1])
+    assert(h.peek() == 8)
+    assert(h.drain() == [8, 5, 3, 1])
+    assert(h.is_empty())
+}
+
+branch test_default_tree_is_a_min_heap() {
+    plant h = heap.Heap()
+    h.push(2)
+    h.push(1)
+    assert(h.pop() == 1)
+}
+
+branch test_duplicates() {
+    plant h = heap.from_ints([3, 1, 3, 1, 2, 2])
+    assert(h.drain() == [1, 1, 2, 2, 3, 3])
+}
+
+branch test_random_against_sorted() {
+    for s in 1..=5 {
+        plant xs = _random_ints(300, s)
+        plant one_by_one = heap.ints()
+        for x in xs {
+            one_by_one.push(x)
+            assert(one_by_one.is_valid())
+        }
+        plant built = heap.from_ints(xs)
+        assert(built.is_valid())
+        plant want = xs.sorted()
+        assert(built.sorted() == want, "sorted() for seed {s}")
+        assert(built.len() == 300, "sorted() leaves the heap alone")
+        assert(one_by_one.drain() == want, "drain() for seed {s}")
+        plant down = heap.from_ints(xs, max: good).drain()
+        down.reverse()
+        assert(down == want, "max heap for seed {s}")
+    }
+}
+
+branch test_push_all_heapifies_and_appends() {
+    plant h = heap.from_ints([9, 4])
+    h.push_all([7, 1, 8, 3, 2])
+    assert(h.is_valid())
+    h.push_all([0])
+    assert(h.drain() == [0, 1, 2, 3, 4, 7, 8, 9])
+}
+
+branch test_empty_heap() {
+    plant h = heap.ints()
+    assert(h.peek() == none)
+    assert(h.try_pop() == none)
+    assert(h.len() == 0)
+    plant e = test.throws(() => {
+        h.pop()
+    })
+    assert(e is IndexError, "got {type_of(e)}")
+    assert(e.message.contains("empty"))
+    plant r = test.throws(() => {
+        h.replace(3)
+    })
+    assert(r is IndexError)
+    assert(heap.from_ints([]).is_empty())
+}
+
+branch test_push_pop_and_replace() {
+    plant h = heap.from_ints([3, 5, 7])
+    assert(h.push_pop(1) == 1, "1 comes before 3, so it never goes in")
+    assert(h.push_pop(4) == 3)
+    assert(h.sorted() == [4, 5, 7])
+    assert(h.replace(10) == 4, "replace pops first, even when the new value is larger")
+    assert(h.sorted() == [5, 7, 10])
+    assert(heap.ints().push_pop(6) == 6, "works on an empty heap")
+}
+
+branch test_custom_comparator() {
+    # by distance from 10, ties broken by the smaller number
+    plant h = heap.ints_by([4, 16, 10, 7, 13, 12], (a, b) => {
+        plant da = if a > 10 { a - 10 } else { 10 - a }
+        plant db = if b > 10 { b - 10 } else { 10 - b }
+        if da != db {
+            return da < db
+        }
+        return a < b
+    })
+    assert(h.drain() == [10, 12, 7, 13, 4, 16])
+    plant evens_first = heap.Heap((a, b) => (a % 2 == 0 and b % 2 != 0) or (a % 2 == b % 2 and a < b))
+    evens_first.push_all([3, 4, 1, 2])
+    assert(evens_first.drain() == [2, 4, 1, 3])
+}
+
+branch test_clear_and_to_list() {
+    plant h = heap.from_ints([3, 1, 2])
+    plant items = h.to_list()
+    assert(items[0] == 1 and len(items) == 3)
+    items.push(0)
+    assert(h.len() == 3, "to_list gives a copy")
+    h.clear()
+    assert(h.is_empty())
+    assert("{h}" == "Heap(0 values)")
+}
+
+branch test_heap_objects_are_shared() {
+    plant h = heap.ints()
+    plant same = h
+    same.push(4)
+    assert(h.len() == 1)
+}
+
+branch test_float_heap() {
+    plant h = heap.from_floats([2.5, -1.0, 3.25, 0.0, 1e9, -1e-9])
+    assert(h.drain() == [-1.0, -1e-9, 0.0, 2.5, 3.25, 1e9])
+    plant m = heap.floats(max: good)
+    m.push(1.5)
+    m.push(2)
+    assert(m.pop() == 2.0)
+}
+
+branch test_str_heap() {
+    plant h = heap.from_strs(["pear", "apple", "fig", "Banana"])
+    assert(h.drain() == ["Banana", "apple", "fig", "pear"], "byte order: capitals first")
+    plant by_len = heap.strs_by(["ccc", "a", "bb"], (a, b) => len(a) < len(b))
+    assert(by_len.pop() == "a")
+    assert(heap.from_strs(["b", "a"], max: good).pop() == "b")
+}
+
+branch test_smallest_and_largest() {
+    plant xs = [9, 2, 7, 4, 4, 1, 8]
+    assert(heap.smallest_ints(xs, 3) == [1, 2, 4])
+    assert(heap.largest_ints(xs, 2) == [9, 8])
+    assert(len(heap.smallest_ints(xs, 0)) == 0)
+    assert(heap.largest_ints(xs, 100) == [9, 8, 7, 4, 4, 2, 1])
+    assert(heap.smallest_floats([0.5, -2.0, 3.0], 1) == [-2.0])
+    assert(heap.largest_strs(["a", "c", "b"], 2) == ["c", "b"])
+    plant big = _random_ints(500, 42)
+    plant sorted = big.sorted()
+    assert(heap.smallest_ints(big, 10) == sorted[0..10])
+}
+
+branch test_priority_queue_order_and_ties() {
+    plant q = heap.PriorityQueue()
+    q.push("c", 3.0)
+    q.push("a1", 1.0)
+    q.push("b", 2.0)
+    q.push("a2", 1.0)
+    q.push("a3", 1)
+    plant first = q.peek()
+    assert(first?.priority == 1.0)
+    plant names: list[str] = []
+    for e in q.drain() {
+        names.push(e.value.str() ?? "?")
+    }
+    assert(names == ["a1", "a2", "a3", "b", "c"], "equal priorities are first in, first out: {names}")
+}
+
+branch test_priority_queue_max_and_payloads() {
+    plant q = heap.PriorityQueue(max: good)
+    q.push({"id": 1, "tags": ["x"]}, 0.5)
+    q.push(42, 9.0)
+    q.push(none, -1.0)
+    plant top = q.pop()
+    assert(top.value.int() == 42 and top.seq == 1)
+    plant next = q.pop()
+    assert(next.value.get("id").int() == 1)
+    assert(next.value.get("tags").at(0).str() == "x")
+    assert(q.pop().value.is_null())
+    assert(q.try_pop() == none)
+    assert(q.peek() == none)
+}
+
+branch test_priority_queue_errors() {
+    plant q = heap.PriorityQueue()
+    plant e = test.throws(() => {
+        q.pop()
+    })
+    assert(e is IndexError)
+    plant nan = test.throws(() => {
+        q.push("x", math.INF - math.INF)
+    })
+    assert(nan is ValueError, "got {type_of(nan)}")
+}
+
+branch test_priority_queue_many() {
+    plant xs = _random_ints(400, 7)
+    plant q = heap.PriorityQueue()
+    for i, x in xs.enumerate() {
+        q.push(i, float(x))
+    }
+    plant last = -1e18
+    plant count = 0
+    while not q.is_empty() {
+        plant e = q.pop()
+        assert(e.priority >= last)
+        last = e.priority
+        count += 1
+    }
+    assert(count == 400)
+}

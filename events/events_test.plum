@@ -1,0 +1,229 @@
+seed test
+seed ./events
+
+# A place for listeners to record what they saw; tree objects are shared.
+tree Log {
+    lines: list[str] = []
+
+    branch add(line: str) {
+        self.lines.push(line)
+    }
+}
+
+branch test_on_and_emit() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.on("greet", (p) => log.add("hello {p.str() ?? "?"}"))
+    assert(bus.emit("greet", "Ada") == 1)
+    assert(bus.emit("greet", "Alan") == 1)
+    assert(log.lines == ["hello Ada", "hello Alan"])
+}
+
+branch test_listeners_run_in_order() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.on("x", (p) => log.add("first"))
+    bus.on("x", (p) => log.add("second"))
+    bus.on("x", (p) => log.add("third"))
+    bus.emit("x")
+    assert(log.lines == ["first", "second", "third"])
+}
+
+branch test_emit_without_listeners() {
+    plant bus = events.Emitter()
+    assert(bus.emit("nobody") == 0)
+    assert(not bus.has_listeners("nobody"))
+}
+
+branch test_payloads_are_any_plain_data() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.on("order", (p) => {
+        plant total = 0.0
+        for item in p.get("items").list() ?? [] {
+            total += (item.get("price").float() ?? 0.0) * float(item.get("qty").int() ?? 0)
+        }
+        log.add("{p.get("id").int() ?? 0}: {total:.2}")
+    })
+    plant order: Json = {"id": 7, "items": [{"price": 2.5, "qty": 2}, {"price": 1.25, "qty": 4}]}
+    bus.emit("order", order)
+    bus.on("tick", (p) => log.add("tick {p.is_null()}"))
+    bus.emit("tick")
+    bus.on("n", (p) => log.add("n={p.int() ?? -1}"))
+    bus.emit("n", 42)
+    assert(log.lines == ["7: 10.00", "tick good", "n=42"], "{log.lines}")
+}
+
+branch test_once() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.once("ready", (p) => log.add("ready"))
+    assert(bus.listener_count("ready") == 1)
+    assert(bus.emit("ready") == 1)
+    assert(bus.emit("ready") == 0)
+    assert(log.lines == ["ready"])
+    assert(bus.listener_count("ready") == 0)
+}
+
+branch test_once_reentrant_emit_fires_once() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.once("e", (p) => {
+        log.add("once")
+        bus.emit("e")
+    })
+    bus.emit("e")
+    assert(log.lines == ["once"])
+}
+
+branch test_off() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    plant a = bus.on("x", (p) => log.add("a"))
+    bus.on("x", (p) => log.add("b"))
+    assert(bus.off(a))
+    assert(not bus.off(a), "already removed")
+    assert(not bus.off(9999))
+    bus.emit("x")
+    assert(log.lines == ["b"])
+    plant o = bus.once("y", (p) => log.add("y"))
+    assert(bus.off(o))
+    assert(bus.emit("y") == 0)
+}
+
+branch test_off_event_and_clear() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    plant id = bus.on("x", (p) => log.add("x"))
+    bus.on("x", (p) => log.add("x2"))
+    bus.on("y", (p) => log.add("y"))
+    bus.on_any((name, p) => log.add("any {name}"))
+    assert(bus.off_event("x") == 2)
+    assert(not bus.off(id), "gone with off_event")
+    assert(bus.event_names() == ["y"])
+    bus.emit("x")
+    assert(log.lines == ["any x"])
+    bus.clear()
+    assert(bus.emit("y") == 0)
+    assert(len(bus.event_names()) == 0)
+}
+
+branch test_on_any() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.on("a", (p) => log.add("own a"))
+    plant any = bus.on_any((name, p) => log.add("any {name} {p.int() ?? 0}"))
+    assert(bus.emit("a", 1) == 2)
+    assert(bus.emit("b", 2) == 1)
+    assert(log.lines == ["own a", "any a 1", "any b 2"], "{log.lines}")
+    assert(bus.off(any))
+    assert(bus.emit("b") == 0)
+}
+
+branch test_added_during_emit_waits_for_next_emit() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.on("x", (p) => {
+        log.add("outer")
+        bus.on("x", (q) => log.add("inner"))
+    })
+    assert(bus.emit("x") == 1)
+    assert(log.lines == ["outer"])
+    assert(bus.emit("x") == 2)
+}
+
+branch test_removed_during_emit_is_not_called() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    plant second = 0
+    bus.on("x", (p) => {
+        log.add("first")
+        bus.off(second)
+    })
+    second = bus.on("x", (p) => log.add("second"))
+    assert(bus.emit("x") == 1)
+    assert(log.lines == ["first"])
+}
+
+branch test_error_stops_emit() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.on("x", (p) => log.add("before"))
+    bus.on("x", (p) => {
+        throw ValueError("boom")
+    })
+    bus.on("x", (p) => log.add("after"))
+    plant e = test.throws(() => {
+        bus.emit("x")
+    })
+    assert(e is ValueError and e.message == "boom")
+    assert(log.lines == ["before"])
+}
+
+branch test_emit_all_collects_errors() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.on("x", (p) => {
+        throw ValueError("one")
+    })
+    bus.on("x", (p) => log.add("still called"))
+    bus.on_any((name, p) => {
+        throw IOError("two")
+    })
+    plant errors = bus.emit_all("x")
+    assert(len(errors) == 2)
+    assert(errors[0] is ValueError and errors[1] is IOError)
+    assert(log.lines == ["still called"])
+    assert(len(bus.emit_all("nothing")) == 1, "on_any still runs")
+}
+
+branch test_introspection() {
+    plant bus = events.Emitter()
+    bus.on("b", (p) => drop("b"))
+    plant id = bus.once("a", (p) => drop("a"))
+    bus.on("b", (p) => drop("b2"))
+    assert(bus.event_names() == ["b", "a"])
+    assert(bus.listener_count("b") == 2)
+    plant ls = bus.listeners("a")
+    assert(len(ls) == 1 and ls[0].id == id and ls[0].once and ls[0].event == "a")
+    assert("{bus}" == "Emitter(2 events)")
+}
+
+branch test_listener_call() {
+    plant bus = events.Emitter()
+    plant log = Log()
+    bus.once("x", (p) => log.add("called {p.str() ?? ""}"))
+    bus.listeners("x")[0].call("x", "directly")
+    assert(log.lines == ["called directly"])
+    assert(bus.listener_count("x") == 1, "call doesn't use up a once listener")
+}
+
+branch test_empty_event_name() {
+    plant bus = events.Emitter()
+    plant e = test.throws(() => {
+        bus.on("", (p) => drop("never"))
+    })
+    assert(e is ValueError)
+}
+
+branch test_ids_are_unique() {
+    plant bus = events.Emitter(max_listeners: 0)
+    plant seen: map[int, bool] = {:}
+    for i in 0..200 {
+        plant id = bus.on("e{i % 3}", (p) => drop(""))
+        assert(not (id in seen))
+        seen[id] = good
+    }
+    assert(bus.listener_count("e0") == 67)
+}
+
+branch test_handlers_capture_function_variables() {
+    plant bus = events.Emitter()
+    plant count = 0
+    bus.on("inc", (p) => {
+        count += p.int() ?? 1
+    })
+    bus.emit("inc", 2)
+    bus.emit("inc", 3)
+    assert(count == 5, "count is {count}")
+}

@@ -1,0 +1,234 @@
+## retry: call a function again when it fails, waiting longer each time.
+##
+## A `Policy` says how many attempts to make, how long to wait between
+## them (exponential backoff, capped, with jitter), how long to keep
+## trying in all, and which errors are worth another try.
+##
+## ```plum
+## seed retry
+## plant body = retry.run_str(() => fetch_page(), retry.Policy(max_attempts: 4))
+## ```
+
+seed math
+seed time
+
+## How a delay is randomised, so that many clients retrying at once don't
+## all come back at the same moment.
+kind Jitter {
+    ## No randomness: exactly the backoff delay.
+    Off
+    ## A random delay from 0 to the backoff delay (the AWS "full jitter").
+    Full
+    ## Half the backoff delay plus a random part up to the other half.
+    Equal
+    ## A random delay from `initial_delay` to three times the last delay,
+    ## capped at `max_delay` (the AWS "decorrelated jitter").
+    Decorrelated
+}
+
+## Thrown by `run` and its kin when every attempt failed, or when the time
+## allowed ran out. `last` is the error of the last attempt.
+tree RetryError : Error {
+    ## How many attempts were made.
+    attempts: int
+    ## Seconds from the first attempt to giving up.
+    elapsed: float
+    ## The error the last attempt threw.
+    last: Error
+}
+
+# Defaults are declared functions: a lambda as a field default crashes
+# plum 2.3.0 when the tree is made inside a function.
+branch _always(e: Error) -> bool => good
+
+branch _quiet(attempt: int, e: Error, delay: float) {}
+
+branch _sleep(seconds: float) {
+    time.sleep(seconds)
+}
+
+branch _random() -> float => math.random()
+
+branch _clock() -> float => time.clock()
+
+## How to retry. Every field has a default, so name only what you change:
+## `Policy(max_attempts: 3, initial_delay: 0.5)`.
+tree Policy {
+    ## The most attempts in all, the first one included (at least 1).
+    max_attempts: int = 5
+    ## Seconds to wait before the first retry.
+    initial_delay: float = 0.1
+    ## Each wait is this many times the one before (1.0 for a constant delay).
+    multiplier: float = 2.0
+    ## No wait is longer than this many seconds.
+    max_delay: float = 30.0
+    ## How waits are randomised.
+    jitter: Jitter = Jitter.Full
+    ## Give up rather than start a wait that would end more than this many
+    ## seconds after the first attempt began; 0 means no limit.
+    max_elapsed: float = 0.0
+    ## Is this error worth another attempt? Errors it says no to are thrown
+    ## at once, as they are. The default retries every error.
+    retry_on: (Error) -> bool = _always
+    ## Called before each wait with the number of the attempt that failed
+    ## (1 for the first), its error, and the seconds about to be waited:
+    ## for logging.
+    on_retry: (int, Error, float) -> none = _quiet
+    ## How to wait; `time.sleep` unless a test replaces it.
+    sleep: (float) -> none = _sleep
+    ## Where jitter comes from: a float from 0 up to 1. `math.random`
+    ## unless a test replaces it.
+    random: () -> float = _random
+    ## The clock `max_elapsed` is measured on; `time.clock` unless a test
+    ## replaces it.
+    clock: () -> float = _clock
+
+    ## The backoff delay before retry number `retry` (1 for the wait after
+    ## the first failure), before jitter: `initial_delay * multiplier **
+    ## (retry - 1)`, capped at `max_delay`.
+    branch backoff(retry: int) -> float {
+        plant d = self.initial_delay
+        for i in 1..retry {
+            d *= self.multiplier
+            if d >= self.max_delay {
+                return self.max_delay
+            }
+        }
+        return math.min(d, self.max_delay)
+    }
+
+    ## The wait before retry number `retry`, with jitter applied;
+    ## `previous` is the wait before it (used by `Jitter.Decorrelated`).
+    branch delay(retry: int, previous: float = 0.0) -> float {
+        plant base = self.backoff(retry)
+        plant r = self.random()
+        plant d = match self.jitter {
+            Off => base
+            Full => r * base
+            Equal => base / 2.0 + r * base / 2.0
+            Decorrelated => _decorrelated(self, previous, r)
+        }
+        return math.clamp(d, 0.0, self.max_delay)
+    }
+
+    ## Throws a `ValueError` if a field is out of range.
+    branch validate() {
+        if self.max_attempts < 1 {
+            throw ValueError("retry: max_attempts is {self.max_attempts}; it must be at least 1")
+        }
+        if self.initial_delay < 0.0 or self.max_delay < 0.0 or self.max_elapsed < 0.0 {
+            throw ValueError("retry: delays and max_elapsed can't be negative")
+        }
+        if self.multiplier < 1.0 {
+            throw ValueError("retry: multiplier is {self.multiplier}; it must be at least 1.0")
+        }
+    }
+
+    ## Call `f` until it returns without an error, following this policy.
+    ## Throws the error itself if `retry_on` says it isn't worth retrying,
+    ## and a `RetryError` holding the last error when the attempts or the
+    ## time run out. To get a result out, assign it to a variable of the
+    ## enclosing function inside `f`, or use `run_str`, `run_int`,
+    ## `run_float` or `run_json`.
+    branch run(f: () -> none) {
+        self.validate()
+        plant start = self.clock()
+        plant previous = 0.0
+        plant attempt = 0
+        while good {
+            attempt += 1
+            try {
+                f()
+                return
+            } catch e {
+                if not self.retry_on(e) {
+                    throw e
+                }
+                plant elapsed = self.clock() - start
+                if attempt >= self.max_attempts {
+                    throw RetryError("retry: gave up after {attempt} attempts: {e.message}", attempt, elapsed, e)
+                }
+                plant wait = self.delay(attempt, previous)
+                if self.max_elapsed > 0.0 and elapsed + wait > self.max_elapsed {
+                    throw RetryError("retry: gave up after {attempt} attempts, out of time ({self.max_elapsed} s): {e.message}", attempt, elapsed, e)
+                }
+                self.on_retry(attempt, e, wait)
+                if wait > 0.0 {
+                    self.sleep(wait)
+                }
+                previous = wait
+            }
+        }
+    }
+
+    ## The backoff delays (without jitter) this policy would wait between
+    ## its attempts: `max_attempts - 1` of them.
+    branch schedule() -> list[float] {
+        plant out: list[float] = []
+        for i in 1..self.max_attempts {
+            out.push(self.backoff(i))
+        }
+        return out
+    }
+}
+
+branch _decorrelated(p: Policy, previous: float, r: float) -> float {
+    plant low = p.initial_delay
+    plant high = math.max(low, previous * 3.0)
+    return math.min(p.max_delay, low + r * (high - low))
+}
+
+## Call `f` until it succeeds, following `policy` (see `Policy.run`).
+branch run(f: () -> none, policy: Policy = Policy()) {
+    policy.run(f)
+}
+
+## Call `f` until it succeeds, following `policy`, and give its result.
+branch run_str(f: () -> str, policy: Policy = Policy()) -> str {
+    plant result = ""
+    policy.run(() => {
+        result = f()
+    })
+    return result
+}
+
+## Call `f` until it succeeds, following `policy`, and give its result.
+branch run_int(f: () -> int, policy: Policy = Policy()) -> int {
+    plant result = 0
+    policy.run(() => {
+        result = f()
+    })
+    return result
+}
+
+## Call `f` until it succeeds, following `policy`, and give its result.
+branch run_float(f: () -> float, policy: Policy = Policy()) -> float {
+    plant result = 0.0
+    policy.run(() => {
+        result = f()
+    })
+    return result
+}
+
+## Call `f` until it succeeds, following `policy`, and give its result:
+## any plain data (numbers, strings, lists, maps) as a `Json` value.
+branch run_json(f: () -> Json, policy: Policy = Policy()) -> Json {
+    plant result: Json = none
+    policy.run(() => {
+        result = f()
+    })
+    return result
+}
+
+## A `retry_on` that retries only errors of these trees, by name as
+## `type_of` gives it: `retry.only(["NetError", "IOError"])`. Errors
+## of trees that extend them are not matched (Plumlang has no way to ask
+## for a tree by name); list them too.
+branch only(names: list[str]) -> (Error) -> bool {
+    return (e) => type_of(e) in names
+}
+
+## A `retry_on` that retries every error but these (by name, as `only`).
+branch except_for(names: list[str]) -> (Error) -> bool {
+    return (e) => not (type_of(e) in names)
+}
