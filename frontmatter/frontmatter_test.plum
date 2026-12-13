@@ -1,0 +1,234 @@
+seed test
+seed json
+seed ./frontmatter
+
+branch _yaml(text: str) -> Json => frontmatter.parse_yaml(text)
+
+branch _same(got: Json, want_json: str) {
+    plant want = json.parse(want_json)
+    assert(got == want, "got {json.stringify(got)}, want {json.stringify(want)}")
+}
+
+branch _fails(text: str, part: str) {
+    plant e = test.throws(() => {
+        frontmatter.parse_yaml(text)
+    })
+    assert(e is ParseError, "{type_of(e)}")
+    assert(e.message.contains(part), "'{e.message}' should contain '{part}'")
+}
+
+branch test_yaml_document() {
+    plant doc = frontmatter.parse("---\ntitle: Hello\ndraft: true\n---\n# Hello\n\nText.\n")
+    assert(doc.format == "yaml")
+    assert(doc.has_matter())
+    assert(doc.get("title").str() == "Hello")
+    assert(doc.get("draft").bool() == good)
+    assert(doc.get("missing").is_null())
+    assert(doc.body == "# Hello\n\nText.\n", doc.body)
+    assert(doc.matter == "title: Hello\ndraft: true", doc.matter)
+    assert(doc.body_line == 5, "{doc.body_line}")
+}
+
+branch test_yaml_dots_close() {
+    plant doc = frontmatter.parse("---\na: 1\n...\nbody")
+    assert(doc.get("a").int() == 1)
+    assert(doc.body == "body")
+}
+
+branch test_no_front_matter() {
+    plant doc = frontmatter.parse("# Just Markdown\n---\n")
+    assert(doc.format == "")
+    assert(not doc.has_matter())
+    assert(doc.data.type_name() == "object" and doc.data.len() == 0)
+    assert(doc.body == "# Just Markdown\n---\n")
+    assert(frontmatter.detect("hello") == "")
+    assert(not frontmatter.has_front_matter(""))
+}
+
+branch test_crlf_and_bom() {
+    plant doc = frontmatter.parse("\u{FEFF}---\r\ntitle: Hi\r\n---\r\nbody\r\n")
+    assert(doc.get("title").str() == "Hi", json.stringify(doc.data))
+    assert(doc.body == "body\r\n")
+}
+
+branch test_empty_front_matter() {
+    plant doc = frontmatter.parse("---\n---\nbody")
+    assert(doc.format == "yaml")
+    assert(doc.data.len() == 0)
+    assert(doc.body == "body")
+    plant comments = frontmatter.parse("---\n# only a comment\n\n---\n")
+    assert(comments.data.len() == 0)
+    assert(comments.body == "")
+}
+
+branch test_unclosed() {
+    plant e = test.throws(() => {
+        frontmatter.parse("---\ntitle: x\n")
+    })
+    assert(e is ParseError)
+    assert(e.message.contains("never closed"), e.message)
+    plant t = test.throws(() => {
+        frontmatter.strip("+++\na = 1\n")
+    })
+    assert(t is ParseError)
+}
+
+branch test_scalars() {
+    _same(_yaml("a: 1\nb: -2\nc: +3\nd: 1.5\ne: 1e3\nf: .5\ng: true\nh: False\ni: null\nj: ~\nk:\nl: hello world\nm: 2024-01-15\nn: 1.0.0\no: 0x1F\np: 99999999999999999999"), "\{\"a\":1,\"b\":-2,\"c\":3,\"d\":1.5,\"e\":1000.0,\"f\":0.5,\"g\":true,\"h\":false,\"i\":null,\"j\":null,\"k\":null,\"l\":\"hello world\",\"m\":\"2024-01-15\",\"n\":\"1.0.0\",\"o\":\"0x1F\",\"p\":1e20\}")
+}
+
+branch test_quoted_strings() {
+    plant data = _yaml("a: \"x: y # z\"\nb: 'it''s'\nc: \"tab\\there\\n\\u00e9\\\"\"\nd: \"\"\ne: '# not a comment'\nf: \"true\"")
+    assert(data.get("a").str() == "x: y # z")
+    assert(data.get("b").str() == "it's")
+    assert(data.get("c").str() == "tab\there\né\"", data.get("c").str() ?? "")
+    assert(data.get("d").str() == "")
+    assert(data.get("e").str() == "# not a comment")
+    assert(data.get("f").str() == "true")
+}
+
+branch test_comments() {
+    _same(_yaml("# top\na: 1 # trailing\nb: x#y\n  # indented comment\nc: 'q' # after quote"), "\{\"a\":1,\"b\":\"x#y\",\"c\":\"q\"\}")
+}
+
+branch test_flow_collections() {
+    _same(_yaml("tags: [a, \"b, c\", 3, [x], \{k: v\}]\nempty: []\nm: \{a: 1, 'b': [true, null]\}\ne2: \{\}"), "\{\"tags\":[\"a\",\"b, c\",3,[\"x\"],\{\"k\":\"v\"\}],\"empty\":[],\"m\":\{\"a\":1,\"b\":[true,null]\},\"e2\":\{\}\}")
+}
+
+branch test_block_lists() {
+    _same(_yaml("a:\n  - 1\n  - two\nb:\n- x\n- y\nc:\n  -\n    - nested\n  - - inline nested"), "\{\"a\":[1,\"two\"],\"b\":[\"x\",\"y\"],\"c\":[[\"nested\"],[\"inline nested\"]]\}")
+}
+
+branch test_lists_of_maps() {
+    _same(_yaml("authors:\n  - name: Ada\n    email: ada@example.com\n  - name: Grace\n    roles: [admiral]\n"), "\{\"authors\":[\{\"name\":\"Ada\",\"email\":\"ada@example.com\"\},\{\"name\":\"Grace\",\"roles\":[\"admiral\"]\}]\}")
+}
+
+branch test_nested_maps() {
+    _same(_yaml("seo:\n  title: T\n  og:\n    image: /a.png\n    size: 3\nafter: 1"), "\{\"seo\":\{\"title\":\"T\",\"og\":\{\"image\":\"/a.png\",\"size\":3\}\},\"after\":1\}")
+}
+
+branch test_block_scalars() {
+    plant data = _yaml("lit: |\n  one\n    two\n\n  # three\nfold: >\n  a\n  b\n\n  c\nkeep: |+\n  x\n\nstrip: >-\n  y\n  z\nlast: 1")
+    assert(data.get("lit").str() == "one\n  two\n\n# three\n", json.stringify(data.get("lit")))
+    assert(data.get("fold").str() == "a b\nc\n", json.stringify(data.get("fold")))
+    assert(data.get("keep").str() == "x\n\n", json.stringify(data.get("keep")))
+    assert(data.get("strip").str() == "y z", json.stringify(data.get("strip")))
+    assert(data.get("last").int() == 1)
+}
+
+branch test_quoted_keys() {
+    _same(_yaml("\"a: b\": 1\n'c''d': 2\nkey with spaces: 3"), "\{\"a: b\":1,\"c'd\":2,\"key with spaces\":3\}")
+}
+
+branch test_urls_are_strings() {
+    plant data = _yaml("url: https://example.com/a?b=c\ntime: 12:30")
+    assert(data.get("url").str() == "https://example.com/a?b=c")
+    assert(data.get("time").str() == "12:30")
+}
+
+branch test_yaml_errors() {
+    _fails("a: 1\na: 2", "line 2: the key 'a' appears twice")
+    _fails("a:\n\tb: 1", "tabs")
+    _fails("- a\n- b", "must be a map")
+    _fails("a: [1, 2", "flow lists must end on their line")
+    _fails("a: \"open", "isn't closed")
+    _fails("a: *ref", "aliases")
+    _fails("a: &anchor x", "anchors")
+    _fails("a: !tag x", "tags")
+    _fails("a: 1\n  b: 2", "line 2: this line is indented more")
+    _fails("a: b\nplain continuation", "expected 'key: value'")
+    _fails("  a: 1", "must not be indented")
+    _fails("a: \"x\" y", "unexpected 'y'")
+    _fails("a: 1\n---\nb: 2", "only one YAML document")
+    _fails("a: \"\\q\"", "unknown escape")
+}
+
+branch test_yaml_error_line_numbers_in_document() {
+    plant e = test.throws(() => {
+        frontmatter.parse("---\ntitle: x\ntitle: y\n---\n")
+    })
+    assert(e.message.contains("line 3"), e.message)
+}
+
+branch test_toml() {
+    plant doc = frontmatter.parse("+++\ntitle = \"Hello\"\ntags = [\"a\", \"b\"]\n[params]\nx = 1\n+++\nBody\n")
+    assert(doc.format == "toml")
+    assert(doc.get("title").str() == "Hello")
+    assert(doc.get("tags").len() == 2)
+    assert(doc.get("params").get("x").int() == 1)
+    assert(doc.body == "Body\n")
+    plant e = test.throws(() => {
+        frontmatter.parse("+++\ntitle = \n+++\n")
+    })
+    assert(e is ParseError)
+    assert(e.message.contains("TOML"), e.message)
+}
+
+branch test_json() {
+    plant doc = frontmatter.parse("\{\n  \"title\": \"Hi \}\",\n  \"n\": [1, 2]\n\}\nBody text\n")
+    assert(doc.format == "json")
+    assert(doc.get("title").str() == "Hi \}")
+    assert(doc.get("n").at(1).int() == 2)
+    assert(doc.body == "Body text\n", doc.body)
+    assert(doc.body_line == 5, "{doc.body_line}")
+    plant one_line = frontmatter.parse("\{\"a\": 1\}")
+    assert(one_line.body == "")
+    plant e = test.throws(() => {
+        frontmatter.parse("\{\"a\": 1\} trailing\n")
+    })
+    assert(e.message.contains("must end its line"), e.message)
+    plant open = test.throws(() => {
+        frontmatter.parse("\{\"a\": 1\n")
+    })
+    assert(open.message.contains("never closed"), open.message)
+}
+
+branch test_strip() {
+    assert(frontmatter.strip("---\nnot: [valid\n---\nbody") == "body")
+    assert(frontmatter.strip("+++\nx\n+++\nB") == "B")
+    assert(frontmatter.strip("\{\"a\": 1\}\nB") == "B")
+    assert(frontmatter.strip("plain") == "plain")
+}
+
+branch test_render_yaml_round_trip() {
+    plant data: Json = {"title": "Hello: world", "n": 3, "f": 2.0, "flag": bad, "none": none, "tags": ["a", "true", "1"], "people": [{"name": "Ada", "langs": ["en"]}, {"name": "Grace"}], "nested": {"k": "v", "deep": {"x": [[1, 2], []]}}, "empty": {:}, "text": "line1\nline2", " padded ": "  x  ", "#hash": "-", "q": "it's \"quoted\""}
+    plant text = frontmatter.render(data, "Body\n")
+    plant doc = frontmatter.parse(text)
+    assert(doc.data == data, "round trip:\n{text}\ngot {json.stringify(doc.data)}")
+    assert(doc.body == "Body\n")
+    assert(text.starts_with("---\ntitle: \"Hello: world\"\nn: 3\nf: 2.0\n"), text)
+}
+
+branch test_render_simple_yaml() {
+    plant data: Json = {"title": "Hello", "tags": ["a", "b"]}
+    assert(frontmatter.render(data, "x") == "---\ntitle: Hello\ntags:\n- a\n- b\n---\nx")
+    plant empty: Json = {:}
+    assert(frontmatter.render(empty, "x") == "---\n---\nx")
+}
+
+branch test_render_toml_and_json() {
+    plant data: Json = {"title": "Hi", "n": 1}
+    plant t = frontmatter.render(data, "B", format: "toml")
+    plant doc = frontmatter.parse(t)
+    assert(doc.format == "toml" and doc.data == data and doc.body == "B", t)
+    plant j = frontmatter.render(data, "B", format: "json")
+    plant jd = frontmatter.parse(j)
+    assert(jd.format == "json" and jd.data == data and jd.body == "B", j)
+}
+
+branch test_render_errors() {
+    plant data: Json = {"a": 1}
+    plant e = test.throws(() => {
+        frontmatter.render(data, "", format: "xml")
+    })
+    assert(e is ValueError)
+    plant list_data: Json = [1]
+    plant l = test.throws(() => {
+        frontmatter.render(list_data, "")
+    })
+    assert(l is ValueError)
+    plant s = test.throws(() => {
+        frontmatter.stringify_yaml(list_data)
+    })
+    assert(s is ValueError)
+}

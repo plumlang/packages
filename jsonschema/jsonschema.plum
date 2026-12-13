@@ -1,0 +1,608 @@
+## jsonschema: validate `Json` values against a JSON Schema.
+##
+## ```plum
+## seed json
+## seed jsonschema
+## plant schema = json.parse(fs.read("person.schema.json"))
+## for e in jsonschema.validate(json.parse(fs.read("ada.json")), schema) {
+##     drop(e)    # /age: -1 is less than the minimum 0
+## }
+## ```
+##
+## It reads the keywords of drafts 4 to 2020-12 that check a value's
+## shape (see the README for the list); `pattern`, `format` and the
+## other keywords it doesn't know are skipped, or refused with `strict`.
+
+seed json
+seed math
+
+## One way an instance fails a schema.
+tree SchemaError {
+    ## Where in the instance: a JSON pointer, "" for the whole value.
+    path: str
+    ## The schema keyword that failed, like "type" or "required".
+    keyword: str
+    ## What is wrong, in a sentence.
+    message: str
+    ## Where in the schema: a JSON pointer fragment like
+    ## "#/properties/age/minimum".
+    schema_path: str
+
+    ## The path (or "(root)") and the message: "/age: -1 is less than the minimum 0".
+    branch to_str() -> str {
+        plant where = if self.path == "" { "(root)" } else { self.path }
+        return "{where}: {self.message}"
+    }
+}
+
+## The keywords this package checks.
+root KEYWORDS = ["type", "enum", "const", "multipleOf", "maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum", "maxLength", "minLength", "items", "prefixItems", "additionalItems", "maxItems", "minItems", "uniqueItems", "contains", "maxContains", "minContains", "maxProperties", "minProperties", "required", "properties", "additionalProperties", "propertyNames", "dependentRequired", "dependentSchemas", "dependencies", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "$ref"]
+
+## The keywords this package knows but doesn't check: `validate` skips
+## them, and throws a `ValueError` for them when `strict` is good.
+root UNSUPPORTED = ["pattern", "patternProperties", "format", "unevaluatedItems", "unevaluatedProperties", "$dynamicRef", "$recursiveRef", "contentEncoding", "contentMediaType", "contentSchema"]
+
+# Keywords that carry no check and are always fine, even with strict.
+root _ANNOTATIONS = ["$schema", "$id", "id", "$comment", "$anchor", "$vocabulary", "$defs", "definitions", "title", "description", "default", "examples", "readOnly", "writeOnly", "deprecated", "then", "else", "minContains", "maxContains", "additionalItems", "$dynamicAnchor", "$recursiveAnchor"]
+
+root _MAX_DEPTH = 256
+
+## A JSON pointer token, escaped (`~` as `~0`, `/` as `~1`).
+branch escape_pointer(token: str) -> str => token.replace("~", "~0").replace("/", "~1")
+
+branch _unescape(token: str) -> str => token.replace("~1", "/").replace("~0", "~")
+
+## The JSON type name of a value as JSON Schema names it: "null",
+## "boolean", "integer" (a number without a fraction, so 1.0 too),
+## "number", "string", "array" or "object".
+branch type_name(value: Json) -> str {
+    plant t = value.type_name()
+    match t {
+        "null" => {
+            return "null"
+        }
+        "bool" => {
+            return "boolean"
+        }
+        "number" => {
+            return if _is_integer(value) { "integer" } else { "number" }
+        }
+        "string" => {
+            return "string"
+        }
+        "list" => {
+            return "array"
+        }
+        else => {
+            return "object"
+        }
+    }
+}
+
+branch _is_integer(value: Json) -> bool {
+    if type_of(value) == "int" {
+        return good
+    }
+    plant f = value.float() ?? 0.5
+    return math.is_finite(f) and f % 1.0 == 0.0
+}
+
+branch _short(value: Json) -> str {
+    plant text = json.stringify(value)
+    if len(text) > 40 {
+        return text[0..37] + "..."
+    }
+    return text
+}
+
+# A number's shortest decimal text as digits and a power of ten:
+# 0.0075 is [75, -4]. Empty when the digits don't fit in an int.
+branch _decimal(value: Json) -> list[int] {
+    plant text = json.stringify(value).lower()
+    plant exp = 0
+    plant e = text.find("e") ?? -1
+    if e != -1 {
+        exp = int(text[e + 1..len(text)])
+        text = text[0..e]
+    }
+    plant negative = text.starts_with("-")
+    if negative {
+        text = text[1..len(text)]
+    }
+    if plant dot = text.find(".") {
+        exp -= len(text) - dot - 1
+        text = text.replace(".", "")
+    }
+    plant digits = try int(text)
+    if plant d = digits {
+        return [if negative { -d } else { d }, exp]
+    }
+    return []
+}
+
+branch _scale(n: int, places: int) -> int? {
+    plant out = n
+    for _ in 0..places {
+        plant next = try out * 10
+        if plant ok = next {
+            out = ok
+        } else {
+            return none
+        }
+    }
+    return out
+}
+
+# Is x a multiple of m (m > 0)? Exactly on the decimal digits where they
+# fit in an int, as the numbers are written; else by floating point.
+branch _is_multiple(x: Json, m: Json) -> bool {
+    plant a = _decimal(x)
+    plant b = _decimal(m)
+    if len(a) == 2 and len(b) == 2 {
+        if a[0] == 0 {
+            return good
+        }
+        plant low = if a[1] < b[1] { a[1] } else { b[1] }
+        plant xs = _scale(a[0], a[1] - low)
+        plant ms = _scale(b[0], b[1] - low)
+        if plant xi = xs {
+            if plant mi = ms {
+                return xi % mi == 0
+            }
+            # m is too large to scale: a smaller non-zero x can't be a multiple.
+            return bad
+        }
+    }
+    plant xf = x.float() ?? 0.0
+    plant mf = m.float() ?? 1.0
+    if xf != 0.0 and math.abs(xf) < mf {
+        return bad
+    }
+    plant q = xf / mf
+    if not math.is_finite(q) {
+        return bad
+    }
+    return math.abs(q - math.round(q)) <= 1e-15 * math.max(1.0, math.abs(q))
+}
+
+branch _is_schema(value: Json) -> bool {
+    plant t = value.type_name()
+    return t == "object" or t == "bool"
+}
+
+tree _Ctx {
+    document: Json
+    strict: bool
+    errors: list[SchemaError] = []
+    depth: int = 0
+
+    branch fail(path: str, keyword: str, message: str, schema_path: str) {
+        self.errors.push(SchemaError(path, keyword, message, "{schema_path}/{keyword}"))
+    }
+
+    branch sub() -> _Ctx => _Ctx(self.document, self.strict, depth: self.depth)
+
+    # Does value match schema, without keeping the errors?
+    branch matches(value: Json, schema: Json, path: str, schema_path: str) -> bool {
+        plant c = self.sub()
+        c.check(value, schema, path, schema_path)
+        return len(c.errors) == 0
+    }
+
+    branch resolve(ref: str) -> Json {
+        if not ref.starts_with("#") {
+            throw ValueError("jsonschema: only local references (#...) are supported, not '{ref}'")
+        }
+        plant pointer = ref[1..len(ref)].url_decode()
+        plant node = self.document
+        if pointer == "" {
+            return node
+        }
+        if not pointer.starts_with("/") {
+            throw ValueError("jsonschema: '{ref}' is not a JSON pointer ($anchor references aren't supported)")
+        }
+        for raw in pointer[1..len(pointer)].split("/") {
+            plant token = _unescape(raw)
+            if node.type_name() == "list" {
+                plant i = try int(token)
+                if plant index = i {
+                    if index >= 0 and index < node.len() {
+                        node = node.at(index)
+                        continue
+                    }
+                }
+                throw ValueError("jsonschema: the reference '{ref}' points to nothing")
+            }
+            if node.type_name() != "object" or not node.keys().contains(token) {
+                throw ValueError("jsonschema: the reference '{ref}' points to nothing")
+            }
+            node = node.get(token)
+        }
+        return node
+    }
+
+    branch check(value: Json, schema: Json, path: str, schema_path: str) {
+        plant st = schema.type_name()
+        if st == "bool" {
+            if not (schema.bool() ?? good) {
+                self.errors.push(SchemaError(path, "false", "no value is allowed here", schema_path))
+            }
+            return
+        }
+        if st != "object" {
+            throw ValueError("jsonschema: the schema at {schema_path} is a {st}, not an object or a bool")
+        }
+        self.depth += 1
+        if self.depth > _MAX_DEPTH {
+            throw ValueError("jsonschema: the schema nests or refers to itself more than {_MAX_DEPTH} levels deep at {schema_path}")
+        }
+        plant keys = schema.keys()
+        if self.strict {
+            for k in keys {
+                if UNSUPPORTED.contains(k) {
+                    throw ValueError("jsonschema: the keyword '{k}' at {schema_path} isn't supported")
+                }
+                if not KEYWORDS.contains(k) and not _ANNOTATIONS.contains(k) {
+                    throw ValueError("jsonschema: the keyword '{k}' at {schema_path} is unknown")
+                }
+            }
+        }
+        if keys.contains("$ref") {
+            plant ref = schema.get("$ref").str() ?? ""
+            self.check(value, self.resolve(ref), path, ref)
+        }
+        self.check_type(value, schema, path, schema_path)
+        if keys.contains("enum") {
+            plant options = schema.get("enum").list() ?? []
+            if not options.any((o) => o == value) {
+                self.fail(path, "enum", "{_short(value)} is not one of {_short(schema.get("enum"))}", schema_path)
+            }
+        }
+        if keys.contains("const") and schema.get("const") != value {
+            self.fail(path, "const", "{_short(value)} is not {_short(schema.get("const"))}", schema_path)
+        }
+        plant t = value.type_name()
+        if t == "number" {
+            self.check_number(value, schema, path, schema_path)
+        } else if t == "string" {
+            self.check_string(value.str() ?? "", schema, path, schema_path)
+        } else if t == "list" {
+            self.check_array(value, schema, path, schema_path)
+        } else if t == "object" {
+            self.check_object(value, schema, path, schema_path)
+        }
+        self.check_logic(value, schema, path, schema_path)
+        self.depth -= 1
+    }
+
+    branch check_type(value: Json, schema: Json, path: str, schema_path: str) {
+        plant t = schema.get("type")
+        if t.is_null() {
+            return
+        }
+        plant wanted: list[str] = []
+        if plant one = t.str() {
+            wanted.push(one)
+        } else {
+            for w in t.list() ?? [] {
+                wanted.push(w.str() ?? "")
+            }
+        }
+        plant actual = type_name(value)
+        if wanted.contains(actual) or (actual == "integer" and wanted.contains("number")) {
+            return
+        }
+        plant shown = if len(wanted) == 1 { wanted[0] } else { "one of {wanted.join(", ")}" }
+        self.fail(path, "type", "expected {shown}, got {actual}", schema_path)
+    }
+
+    branch number_of(schema: Json, key: str) -> float? {
+        plant v = schema.get(key)
+        if v.type_name() != "number" {
+            return none
+        }
+        return v.float()
+    }
+
+    branch check_number(value: Json, schema: Json, path: str, schema_path: str) {
+        plant x = value.float() ?? 0.0
+        plant text = json.stringify(value)
+        if plant m = self.number_of(schema, "multipleOf") {
+            if m <= 0.0 or not _is_multiple(value, schema.get("multipleOf")) {
+                self.fail(path, "multipleOf", "{text} is not a multiple of {json.stringify(schema.get("multipleOf"))}", schema_path)
+            }
+        }
+        # Draft 4 writes exclusive bounds as bools beside minimum and maximum.
+        plant old_min = schema.get("exclusiveMinimum").bool() ?? bad
+        plant old_max = schema.get("exclusiveMaximum").bool() ?? bad
+        if plant low = self.number_of(schema, "minimum") {
+            if old_min and x <= low {
+                self.fail(path, "minimum", "{text} is not more than {json.stringify(schema.get("minimum"))}", schema_path)
+            } else if x < low {
+                self.fail(path, "minimum", "{text} is less than the minimum {json.stringify(schema.get("minimum"))}", schema_path)
+            }
+        }
+        if plant high = self.number_of(schema, "maximum") {
+            if old_max and x >= high {
+                self.fail(path, "maximum", "{text} is not less than {json.stringify(schema.get("maximum"))}", schema_path)
+            } else if x > high {
+                self.fail(path, "maximum", "{text} is more than the maximum {json.stringify(schema.get("maximum"))}", schema_path)
+            }
+        }
+        if plant low = self.number_of(schema, "exclusiveMinimum") {
+            if x <= low {
+                self.fail(path, "exclusiveMinimum", "{text} is not more than {json.stringify(schema.get("exclusiveMinimum"))}", schema_path)
+            }
+        }
+        if plant high = self.number_of(schema, "exclusiveMaximum") {
+            if x >= high {
+                self.fail(path, "exclusiveMaximum", "{text} is not less than {json.stringify(schema.get("exclusiveMaximum"))}", schema_path)
+            }
+        }
+    }
+
+    branch check_string(s: str, schema: Json, path: str, schema_path: str) {
+        plant n = len(s)
+        if plant low = schema.get("minLength").int() {
+            if n < low {
+                self.fail(path, "minLength", "the string has {n} characters, fewer than {low}", schema_path)
+            }
+        }
+        if plant high = schema.get("maxLength").int() {
+            if n > high {
+                self.fail(path, "maxLength", "the string has {n} characters, more than {high}", schema_path)
+            }
+        }
+    }
+
+    branch check_array(value: Json, schema: Json, path: str, schema_path: str) {
+        plant items = value.list() ?? []
+        plant n = len(items)
+        if plant low = schema.get("minItems").int() {
+            if n < low {
+                self.fail(path, "minItems", "the array has {n} items, fewer than {low}", schema_path)
+            }
+        }
+        if plant high = schema.get("maxItems").int() {
+            if n > high {
+                self.fail(path, "maxItems", "the array has {n} items, more than {high}", schema_path)
+            }
+        }
+        if schema.get("uniqueItems").bool() ?? bad {
+            plant dup = bad
+            for i in 0..n {
+                for j in i + 1..n {
+                    if not dup and items[i] == items[j] {
+                        self.fail(path, "uniqueItems", "items {i} and {j} are equal ({_short(items[i])})", schema_path)
+                        dup = good
+                    }
+                }
+            }
+        }
+        # How many leading items a tuple form already checked.
+        plant done = 0
+        plant prefix = schema.get("prefixItems")
+        if prefix.type_name() == "list" {
+            for i, sub in (prefix.list() ?? []).enumerate() {
+                if i < n {
+                    self.check(items[i], sub, "{path}/{i}", "{schema_path}/prefixItems/{i}")
+                }
+            }
+            done = prefix.len()
+        }
+        plant item_schema = schema.get("items")
+        if item_schema.type_name() == "list" {
+            # Draft 4 to 7: items as a list is a tuple; additionalItems checks the rest.
+            for i, sub in (item_schema.list() ?? []).enumerate() {
+                if i < n {
+                    self.check(items[i], sub, "{path}/{i}", "{schema_path}/items/{i}")
+                }
+            }
+            plant extra = schema.get("additionalItems")
+            if _is_schema(extra) {
+                for i in item_schema.len()..n {
+                    self.check(items[i], extra, "{path}/{i}", "{schema_path}/additionalItems")
+                }
+            }
+        } else if _is_schema(item_schema) {
+            for i in done..n {
+                self.check(items[i], item_schema, "{path}/{i}", "{schema_path}/items")
+            }
+        }
+        plant contains = schema.get("contains")
+        if _is_schema(contains) {
+            plant found = 0
+            for i, item in items.enumerate() {
+                if self.matches(item, contains, "{path}/{i}", "{schema_path}/contains") {
+                    found += 1
+                }
+            }
+            plant low = schema.get("minContains").int() ?? 1
+            if found < low {
+                plant what = if low == 1 { "no item matches" } else { "{found} items match, fewer than {low}" }
+                self.fail(path, "contains", "{what} the 'contains' schema", schema_path)
+            }
+            if plant high = schema.get("maxContains").int() {
+                if found > high {
+                    self.fail(path, "maxContains", "{found} items match the 'contains' schema, more than {high}", schema_path)
+                }
+            }
+        }
+    }
+
+    branch check_object(value: Json, schema: Json, path: str, schema_path: str) {
+        plant keys = value.keys()
+        plant n = len(keys)
+        if plant low = schema.get("minProperties").int() {
+            if n < low {
+                self.fail(path, "minProperties", "the object has {n} properties, fewer than {low}", schema_path)
+            }
+        }
+        if plant high = schema.get("maxProperties").int() {
+            if n > high {
+                self.fail(path, "maxProperties", "the object has {n} properties, more than {high}", schema_path)
+            }
+        }
+        for r in schema.get("required").list() ?? [] {
+            plant name = r.str() ?? ""
+            if not keys.contains(name) {
+                self.fail(path, "required", "the property '{name}' is required", schema_path)
+            }
+        }
+        plant props = schema.get("properties")
+        plant known = props.keys()
+        for k in keys {
+            plant child = "{path}/{escape_pointer(k)}"
+            if known.contains(k) {
+                self.check(value.get(k), props.get(k), child, "{schema_path}/properties/{escape_pointer(k)}")
+            }
+        }
+        plant extra = schema.get("additionalProperties")
+        if _is_schema(extra) {
+            plant has_patterns = schema.keys().contains("patternProperties")
+            for k in keys {
+                if not known.contains(k) {
+                    if has_patterns {
+                        continue
+                    }
+                    if extra.type_name() == "bool" and not (extra.bool() ?? good) {
+                        self.fail("{path}/{escape_pointer(k)}", "additionalProperties", "the property '{k}' is not allowed", schema_path)
+                    } else {
+                        self.check(value.get(k), extra, "{path}/{escape_pointer(k)}", "{schema_path}/additionalProperties")
+                    }
+                }
+            }
+        }
+        plant names = schema.get("propertyNames")
+        if _is_schema(names) {
+            for k in keys {
+                plant key_value: Json = k
+                if not self.matches(key_value, names, path, "{schema_path}/propertyNames") {
+                    self.fail(path, "propertyNames", "the property name '{k}' doesn't match 'propertyNames'", schema_path)
+                }
+            }
+        }
+        self.check_dependencies(value, schema.get("dependentRequired"), "dependentRequired", path, schema_path)
+        self.check_dependencies(value, schema.get("dependentSchemas"), "dependentSchemas", path, schema_path)
+        self.check_dependencies(value, schema.get("dependencies"), "dependencies", path, schema_path)
+    }
+
+    branch check_dependencies(value: Json, deps: Json, keyword: str, path: str, schema_path: str) {
+        plant keys = value.keys()
+        for k in deps.keys() {
+            if not keys.contains(k) {
+                continue
+            }
+            plant dep = deps.get(k)
+            if dep.type_name() == "list" {
+                for r in dep.list() ?? [] {
+                    plant name = r.str() ?? ""
+                    if not keys.contains(name) {
+                        self.fail(path, keyword, "the property '{name}' is required when '{k}' is present", schema_path)
+                    }
+                }
+            } else {
+                self.check(value, dep, path, "{schema_path}/{keyword}/{escape_pointer(k)}")
+            }
+        }
+    }
+
+    branch check_logic(value: Json, schema: Json, path: str, schema_path: str) {
+        for i, sub in (schema.get("allOf").list() ?? []).enumerate() {
+            self.check(value, sub, path, "{schema_path}/allOf/{i}")
+        }
+        if plant any = schema.get("anyOf").list() {
+            plant ok = bad
+            for i, sub in any.enumerate() {
+                if not ok and self.matches(value, sub, path, "{schema_path}/anyOf/{i}") {
+                    ok = good
+                }
+            }
+            if not ok {
+                self.fail(path, "anyOf", "the value matches none of the {len(any)} schemas in 'anyOf'", schema_path)
+            }
+        }
+        if plant one = schema.get("oneOf").list() {
+            plant matched: list[int] = []
+            for i, sub in one.enumerate() {
+                if self.matches(value, sub, path, "{schema_path}/oneOf/{i}") {
+                    matched.push(i)
+                }
+            }
+            if len(matched) == 0 {
+                self.fail(path, "oneOf", "the value matches none of the {len(one)} schemas in 'oneOf'", schema_path)
+            } else if len(matched) > 1 {
+                self.fail(path, "oneOf", "the value matches {len(matched)} schemas in 'oneOf' (numbers {matched.map((m) => str(m)).join(", ")}), not exactly one", schema_path)
+            }
+        }
+        plant not_schema = schema.get("not")
+        if _is_schema(not_schema) and self.matches(value, not_schema, path, "{schema_path}/not") {
+            self.fail(path, "not", "the value matches the 'not' schema", schema_path)
+        }
+        plant cond = schema.get("if")
+        if _is_schema(cond) {
+            if self.matches(value, cond, path, "{schema_path}/if") {
+                plant then = schema.get("then")
+                if _is_schema(then) {
+                    self.check(value, then, path, "{schema_path}/then")
+                }
+            } else {
+                plant otherwise = schema.get("else")
+                if _is_schema(otherwise) {
+                    self.check(value, otherwise, path, "{schema_path}/else")
+                }
+            }
+        }
+    }
+}
+
+## Every way `instance` fails `schema`, in the order they are found (an
+## empty list when it is valid). The schema is a `Json` object or bool.
+## With `strict`, a keyword this package doesn't check (like `pattern`
+## or `format`) or doesn't know throws a `ValueError` instead of being
+## skipped. Throws a `ValueError` for a malformed schema, a `$ref` that
+## isn't local (`#...`) or points to nothing, or references that loop
+## without end.
+branch validate(instance: Json, schema: Json, strict: bool = bad) -> list[SchemaError] {
+    plant c = _Ctx(schema, strict)
+    c.check(instance, schema, "", "#")
+    return c.errors
+}
+
+## Does `instance` match `schema` (see `validate`)?
+branch is_valid(instance: Json, schema: Json, strict: bool = bad) -> bool => len(validate(instance, schema, strict)) == 0
+
+## Throws a `ValueError` listing every error when `instance` doesn't match
+## `schema` (see `validate`); returns quietly when it does.
+branch check(instance: Json, schema: Json, strict: bool = bad) {
+    plant errors = validate(instance, schema, strict)
+    if len(errors) > 0 {
+        plant lines = errors.map((e) => e.to_str())
+        throw ValueError("jsonschema: the value doesn't match the schema:\n  {lines.join("\n  ")}")
+    }
+}
+
+## The keywords in `schema` (anywhere in it) that this package doesn't
+## check, each once, in the order found: what `validate` skips.
+branch unsupported_keywords(schema: Json) -> list[str] {
+    plant found: list[str] = []
+    plant stack: list[Json] = [schema]
+    while len(stack) > 0 {
+        plant node = stack.pop()
+        if node.type_name() == "list" {
+            for item in node.list() ?? [] {
+                stack.push(item)
+            }
+        } else if node.type_name() == "object" {
+            for k in node.keys() {
+                if UNSUPPORTED.contains(k) and not found.contains(k) {
+                    found.push(k)
+                }
+                if k != "enum" and k != "const" and k != "default" and k != "examples" {
+                    stack.push(node.get(k))
+                }
+            }
+        }
+    }
+    return found
+}

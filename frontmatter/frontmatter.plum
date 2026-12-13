@@ -1,0 +1,229 @@
+## frontmatter: split the front matter from a Markdown (or any text)
+## document, and read it as `Json`.
+##
+## ```plum
+## seed frontmatter
+## plant doc = frontmatter.parse("---\ntitle: Hello\ntags: [a, b]\n---\n# Hello\n")
+## drop(doc.data.get("title").str() ?? "")   # Hello
+## drop(doc.body)                            # # Hello
+## ```
+##
+## Three kinds are read: YAML between `---` lines (a documented subset,
+## see `parse_yaml`), TOML between `+++` lines (with the standard `toml`
+## module), and a JSON object starting the document (`{` on the first
+## line, as Hugo writes it).
+
+seed json
+seed toml
+seed ./yaml_subset as yaml_subset
+
+## A document taken apart: its front matter and the text after it.
+tree Document {
+    ## "yaml", "toml" or "json"; "" when the document has no front matter.
+    format: str
+    ## The front matter, read: a map (an empty one without front matter).
+    data: Json
+    ## The text after the front matter (the whole document without one).
+    body: str
+    ## The front matter as written, without its delimiter lines.
+    matter: str = ""
+    ## The line of the document on which `body` starts, counted from 1.
+    body_line: int = 1
+
+    ## Does the document have front matter?
+    branch has_matter() -> bool => self.format != ""
+
+    ## A key of the front matter: null if it's missing.
+    branch get(key: str) -> Json => self.data.get(key)
+}
+
+## The YAML subset of `---` front matter in `text`, read as a `Json` map;
+## see the README for what it accepts. Throws a `ParseError` that names
+## the line.
+branch parse_yaml(text: str) -> Json => yaml_subset.parse(text)
+
+## `data` (a `Json` map) as YAML that `parse_yaml` reads back the same.
+branch stringify_yaml(data: Json) -> str => yaml_subset.stringify(data)
+
+branch _strip_bom(text: str) -> str => if text.starts_with("\u{FEFF}") { text[1..len(text)] } else { text }
+
+branch _first_line(text: str) -> str {
+    plant end = text.find("\n") ?? len(text)
+    plant line = text[0..end]
+    return if line.ends_with("\r") { line[0..len(line) - 1] } else { line }
+}
+
+## Which kind of front matter `text` starts with: "yaml", "toml",
+## "json", or "" for none. Only the opening line is looked at.
+branch detect(text: str) -> str {
+    plant first = _first_line(_strip_bom(text)).trim_end()
+    if first == "---" {
+        return "yaml"
+    }
+    if first == "+++" {
+        return "toml"
+    }
+    if first.starts_with("\{") {
+        return "json"
+    }
+    return ""
+}
+
+## Does `text` start with front matter (see `detect`)?
+branch has_front_matter(text: str) -> bool => detect(text) != ""
+
+# Splits a delimited block into matter and body, or throws a ParseError.
+branch _split_delimited(text: str, open: str, closers: list[str]) -> Document {
+    plant lines = text.split("\n")
+    plant i = 1
+    while i < len(lines) {
+        plant line = lines[i]
+        plant bare = if line.ends_with("\r") { line[0..len(line) - 1] } else { line }
+        if closers.contains(bare.trim_end()) {
+            plant matter_lines: list[str] = []
+            for j in 1..i {
+                matter_lines.push(lines[j])
+            }
+            plant body_lines: list[str] = []
+            for j in i + 1..len(lines) {
+                body_lines.push(lines[j])
+            }
+            plant data: Json = none
+            return Document("", data, body_lines.join("\n"), matter: matter_lines.join("\n"), body_line: i + 2)
+        }
+        i += 1
+    }
+    throw ParseError("frontmatter: the '{open}' on line 1 is never closed")
+}
+
+# Where the JSON object that starts text ends (the index after its '}').
+branch _json_end(chars: list[str]) -> int {
+    plant depth = 0
+    plant in_string = bad
+    plant i = 0
+    while i < len(chars) {
+        plant ch = chars[i]
+        if in_string {
+            if ch == "\\" {
+                i += 1
+            } else if ch == "\"" {
+                in_string = bad
+            }
+        } else if ch == "\"" {
+            in_string = good
+        } else if ch == "\{" or ch == "[" {
+            depth += 1
+        } else if ch == "\}" or ch == "]" {
+            depth -= 1
+            if depth == 0 {
+                return i + 1
+            }
+        }
+        i += 1
+    }
+    return -1
+}
+
+branch _parse_json(text: str) -> Document {
+    plant chars = text.chars()
+    plant end = _json_end(chars)
+    if end == -1 {
+        throw ParseError("frontmatter: the JSON front matter's '\{' is never closed")
+    }
+    plant matter = text[0..end]
+    plant rest = text[end..len(text)]
+    plant nl = rest.find("\n") ?? len(rest)
+    if rest[0..nl].trim() != "" {
+        throw ParseError("frontmatter: the JSON front matter must end its line, but '{rest[0..nl].trim()}' follows it")
+    }
+    plant body = if nl < len(rest) { rest[nl + 1..len(rest)] } else { "" }
+    plant data = json.parse(matter)
+    plant line = matter.count("\n") + 2
+    return Document("json", data, body, matter: matter, body_line: line)
+}
+
+## `text` taken apart into its front matter, read as a map, and its body.
+## A document without front matter gives format "", an empty map and the
+## whole text as the body. A byte order mark at the start is skipped, and
+## lines may end in `\r\n`. Throws a `ParseError` when the front matter
+## isn't closed or can't be read, or when it isn't a map.
+branch parse(text: str) -> Document {
+    plant source = _strip_bom(text)
+    plant format = detect(source)
+    if format == "" {
+        plant empty: map[str, Json] = {:}
+        return Document("", empty, source)
+    }
+    if format == "json" {
+        plant doc = _parse_json(source)
+        if doc.data.type_name() != "object" {
+            throw ParseError("frontmatter: the front matter must be a map")
+        }
+        return doc
+    }
+    if format == "yaml" {
+        plant doc = _split_delimited(source, "---", ["---", "..."])
+        doc.format = "yaml"
+        doc.data = yaml_subset.parse(doc.matter, first_line: 2)
+        return doc
+    }
+    plant doc = _split_delimited(source, "+++", ["+++"])
+    doc.format = "toml"
+    try {
+        doc.data = toml.parse(doc.matter)
+    } catch e: ParseError {
+        throw ParseError("frontmatter: TOML front matter (line numbers count from the line after '+++'): {e.message}")
+    }
+    return doc
+}
+
+## The body of `text` without its front matter, which isn't read (so it
+## may be in any format, and needn't be valid). Text without front
+## matter is given back whole. Throws a `ParseError` when the front
+## matter isn't closed.
+branch strip(text: str) -> str {
+    plant source = _strip_bom(text)
+    plant format = detect(source)
+    if format == "" {
+        return source
+    }
+    if format == "json" {
+        plant end = _json_end(source.chars())
+        if end == -1 {
+            throw ParseError("frontmatter: the JSON front matter's '\{' is never closed")
+        }
+        plant rest = source[end..len(source)]
+        plant nl = rest.find("\n") ?? len(rest)
+        return if nl < len(rest) { rest[nl + 1..len(rest)] } else { "" }
+    }
+    if format == "yaml" {
+        return _split_delimited(source, "---", ["---", "..."]).body
+    }
+    return _split_delimited(source, "+++", ["+++"]).body
+}
+
+## A document made of `data` (a `Json` map) as front matter in `format`
+## ("yaml", "toml" or "json"), then `body`. An empty map with "yaml" still
+## writes the two `---` lines. Throws a `ValueError` for another format
+## or when `data` isn't a map.
+branch render(data: Json, body: str, format: str = "yaml") -> str {
+    if data.type_name() != "object" {
+        throw ValueError("frontmatter.render: the front matter must be a map, not {data.type_name()}")
+    }
+    match format {
+        "yaml" => {
+            return "---\n{yaml_subset.stringify(data)}---\n{body}"
+        }
+        "toml" => {
+            plant text = toml.stringify(data)
+            plant sep = if text == "" or text.ends_with("\n") { "" } else { "\n" }
+            return "+++\n{text}{sep}+++\n{body}"
+        }
+        "json" => {
+            return "{json.stringify(data, indent: 2)}\n{body}"
+        }
+        else => {
+            throw ValueError("frontmatter.render: unknown format '{format}'; use yaml, toml or json")
+        }
+    }
+}

@@ -1,0 +1,162 @@
+seed test
+seed ./validate
+
+branch _all_valid(name: str, items: list[str]) {
+    for t in items {
+        plant why = validate.problem(name, t)
+        assert(why == none, "{name} '{t}' should be valid: {why ?? ""}")
+    }
+}
+
+branch _all_invalid(name: str, items: list[str]) {
+    for t in items {
+        assert(not validate.is_valid(name, t), "{name} '{t}' should be invalid")
+    }
+}
+
+branch test_ipv4() {
+    _all_valid("ipv4", ["0.0.0.0", "127.0.0.1", "192.168.1.255", "255.255.255.255", "8.8.8.8"])
+    _all_invalid("ipv4", ["", "1.2.3", "1.2.3.4.5", "256.1.1.1", "1.2.3.04", "1..2.3", "a.b.c.d", " 1.2.3.4", "1.2.3.4 ", "-1.2.3.4", "1.2.3.1000", "+1.2.3.4"])
+}
+
+branch test_ipv4_reasons() {
+    assert(validate.ipv4_problem("10.0.0.256") == "part 4, '256', is more than 255")
+    assert(validate.ipv4_problem("1.2.3") == "it has 3 parts separated by dots, not 4")
+    assert(validate.ipv4_problem("01.2.3.4") == "part 1, '01', has a leading zero")
+    assert(validate.ipv4_problem("1.x.3.4") == "part 2, 'x', is not a decimal number")
+    assert(validate.ipv4_problem("1..3.4") == "part 2 is empty")
+}
+
+branch test_ipv6() {
+    _all_valid("ipv6", ["::", "::1", "1::", "2001:db8::1", "2001:0db8:85a3:0000:0000:8a2e:0370:7334", "fe80::1:2:3:4", "FFFF::", "::ffff:192.0.2.1", "64:ff9b::192.0.2.33", "1:2:3:4:5:6:7::", "::2:3:4:5:6:7:8", "1:2:3:4:5:6:1.2.3.4", "1:2:3:4:5::1.2.3.4"])
+    _all_invalid("ipv6", ["", ":", ":::", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1::2::3", "12345::", "g::1", "1:2:3:4:5:6:7:8::", "::1.2.3", "::256.1.1.1", "1:2:3:4:5:6:7:1.2.3.4", ":1::2", "1::2:", "[::1]", "fe80::1%eth0", "2001:db8::/32", "1.2.3.4"])
+}
+
+branch test_ipv6_reasons() {
+    assert(validate.ipv6_problem("1::2::3") == "'::' appears more than once")
+    assert((validate.ipv6_problem("1:2:3:4:5:6:7") ?? "").contains("7 groups, not 8"))
+    assert((validate.ipv6_problem("12345::") ?? "").contains("more than 4 hex digits"))
+    assert((validate.ipv6_problem("fe80::1%eth0") ?? "").contains("zone id"))
+    assert((validate.ipv6_problem("::256.1.1.1") ?? "").contains("embedded IPv4"))
+}
+
+branch test_ip() {
+    assert(validate.is_ip("10.1.2.3"))
+    assert(validate.is_ip("::1"))
+    assert(not validate.is_ip("example.com"))
+    assert((validate.ip_problem("1:2") ?? "").starts_with("not an IPv6 address"))
+    assert((validate.ip_problem("1.2") ?? "").starts_with("not an IPv4 address"))
+}
+
+branch test_hostname() {
+    _all_valid("hostname", ["localhost", "example.com", "a.b.c.d", "xn--bcher-kva.example", "a-b.com", "123.example", "example.com.", "1.2.3.4", "A.B"])
+    _all_invalid("hostname", ["", ".", "-a.com", "a-.com", "a..com", ".a.com", "ex_ample.com", "exämple.com", "a b.com", "a.com.."])
+    plant long_label = "a".repeat(64)
+    assert(not validate.is_hostname("{long_label}.com"))
+    assert(validate.is_hostname("{"a".repeat(63)}.com"))
+    plant name = "{"a".repeat(63)}.{"b".repeat(63)}.{"c".repeat(63)}.{"d".repeat(61)}"
+    assert(len(name) == 253 and validate.is_hostname(name), "253 is allowed")
+    assert(not validate.is_hostname(name + "d"), "254 is not")
+}
+
+branch test_hostname_reasons() {
+    assert((validate.hostname_problem("exämple.com") ?? "").contains("Punycode"))
+    assert(validate.hostname_problem("a..b") == "label 2 is empty")
+    assert((validate.hostname_problem("ex_ample.com") ?? "").contains("'_'"))
+    assert((validate.hostname_problem("-x.com") ?? "").contains("starts or ends with '-'"))
+}
+
+branch test_email() {
+    _all_valid("email", ["ada@example.com", "a.b.c@example.co.uk", "user+tag@example.org", "x@a.io", "!#$%&'*+-/=?^_`\{|\}~@example.com", "\"john doe\"@example.com", "\"a\\\"b\"@example.com", "user@[192.0.2.1]", "user@[IPv6:2001:db8::1]", "UPPER@EXAMPLE.COM"])
+    _all_invalid("email", ["", "plain", "@example.com", "ada@", "ada@@example.com", ".ada@example.com", "ada.@example.com", "a..b@example.com", "a b@example.com", "ada@example", "ada@example.123", "ada@-example.com", "ada@example.com.", "ada@exa_mple.com", "ada@[300.1.1.1]", "ada@[1.2.3.4", "\"unclosed@example.com", "a\"b@example.com", "ada@ex ample.com"])
+}
+
+branch test_email_lengths() {
+    plant local64 = "a".repeat(64)
+    assert(validate.is_email("{local64}@example.com"))
+    assert((validate.email_problem("{local64}a@example.com") ?? "").contains("limit is 64"))
+    plant long_domain = "{"b".repeat(62)}.{"c".repeat(62)}.{"d".repeat(62)}.{"e".repeat(62)}.com"
+    assert((validate.email_problem("a@{long_domain}") ?? "").contains("limit is 254"))
+}
+
+branch test_email_without_tld() {
+    assert(not validate.is_email("root@localhost"))
+    assert(validate.is_email("root@localhost", require_tld: bad))
+    assert((validate.email_problem("root@localhost") ?? "").contains("no top-level domain"))
+}
+
+branch test_email_reasons() {
+    assert(validate.email_problem("plain") == "it has no '@'")
+    assert(validate.email_problem("@x.com") == "the part before '@' is empty")
+    assert(validate.email_problem("a@") == "the domain after '@' is empty")
+    assert(validate.email_problem("a..b@x.com") == "the part before '@' has '..'")
+    assert(validate.email_problem("a(b)@x.com") == "the part before '@' has '(', which needs quotes")
+}
+
+branch test_url() {
+    _all_valid("url", ["http://example.com", "https://example.com/", "https://example.com:8443/a/b?c=d#e", "http://user:pw@example.com/", "http://127.0.0.1:8080/", "http://[::1]/", "https://[2001:db8::1]:443/x", "HTTPS://EXAMPLE.COM", "http://localhost"])
+    _all_invalid("url", ["", "example.com", "//example.com", "ftp://example.com", "http:/example.com", "http:example.com", "http://", "http://exa mple.com", "http://ex_ample.com", "http://example.com:99999/", "http://example.com:0/", "http://-x.com", "http://a..b/", "1http://x.com", "http://999.1.1.1/", " http://x.com"])
+}
+
+branch test_url_schemes() {
+    assert(validate.is_url("ftp://files.example.com/a.txt", schemes: ["ftp"]))
+    assert(validate.is_url("custom+x://host/", schemes: []))
+    assert(not validate.is_url("mailto:ada@example.com", schemes: []))
+    assert((validate.url_problem("ftp://x.com") ?? "").contains("isn't one of http, https"))
+    assert((validate.url_problem("example.com") ?? "").contains("no scheme"))
+    assert((validate.url_problem("http:x") ?? "").contains("no '//'"))
+}
+
+branch test_uuid() {
+    _all_valid("uuid", ["123e4567-e89b-12d3-a456-426614174000", "00000000-0000-0000-0000-000000000000", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF", "0190f1a4-7c3e-7b5e-9a4f-3c2d1e0f9a8b"])
+    _all_invalid("uuid", ["", "123e4567e89b12d3a456426614174000", "\{123e4567-e89b-12d3-a456-426614174000\}", "urn:uuid:123e4567-e89b-12d3-a456-426614174000", "123e4567-e89b-12d3-a456-42661417400g", "123e4567_e89b-12d3-a456-426614174000", "123e4567-e89b-12d3-a456-4266141740000"])
+    assert(validate.uuid_problem("123e4567-e89b-12d3-a456-42661417400g") == "character 36, 'g', is not a hex digit")
+}
+
+branch test_leap_years() {
+    assert(validate.is_leap_year(2024))
+    assert(validate.is_leap_year(2000))
+    assert(not validate.is_leap_year(1900))
+    assert(not validate.is_leap_year(2023))
+    assert(validate.days_in_month(2024, 2) == 29)
+    assert(validate.days_in_month(2100, 2) == 28)
+    assert(validate.days_in_month(2023, 4) == 30)
+    assert(validate.days_in_month(2023, 12) == 31)
+}
+
+branch test_date() {
+    _all_valid("date", ["2024-02-29", "2000-02-29", "1999-12-31", "0001-01-01", "2023-04-30"])
+    _all_invalid("date", ["", "2023-02-29", "1900-02-29", "2023-04-31", "2023-13-01", "2023-00-10", "2023-01-00", "2023-1-01", "20230101", "2023/01/01", "2023-01-01T", "abcd-01-01", "2023-01-32"])
+    assert(validate.date_problem("2023-02-29") == "the day 29 is not from 1 to 28 (the days in 2023-02)")
+}
+
+branch test_time() {
+    _all_valid("time", ["00:00", "23:59", "12:30:45", "12:30:45.123", "12:30:45Z", "12:30:45z", "12:30:45+05:30", "12:30-08:00", "23:59:60Z", "00:00:00.000000001"])
+    _all_invalid("time", ["", "24:00", "12:60", "12:30:60", "12:3", "1:30", "12:30:45.", "12:30:45.x", "12:30:45+5:30", "12:30:45+24:00", "12:30:45+05:60", "12-30-45"])
+    assert(not validate.is_time("12:30:45", require_offset: good))
+    assert(validate.is_time("12:30:45Z", require_offset: good))
+}
+
+branch test_datetime() {
+    _all_valid("datetime", ["2024-02-29T13:45:00", "2024-02-29T13:45:00.5+01:00", "2024-02-29t13:45:00z", "2024-02-29 13:45:00Z", "1985-04-12T23:20:50.52Z", "1990-12-31T23:59:60Z", "1996-12-19T16:39:57-08:00"])
+    _all_invalid("datetime", ["", "2024-02-29", "2024-02-29X13:45", "2023-02-29T13:45:00", "2024-02-29T25:00:00", "2024-02-29T13:45:00+"])
+    assert(not validate.is_datetime("2024-02-29T13:45:00", require_offset: good))
+    assert((validate.datetime_problem("2023-02-29T00:00") ?? "").starts_with("the date is wrong"))
+    assert((validate.datetime_problem("2024-02-29T00:61") ?? "").starts_with("the time is wrong"))
+}
+
+branch test_unknown_format() {
+    plant e = test.throws(() => {
+        validate.problem("isbn", "x")
+    })
+    assert(e is ValueError)
+    assert(e.message.contains("unknown format 'isbn'"), e.message)
+    assert(len(validate.FORMATS) == 10)
+}
+
+branch test_url_host_as_written() {
+    _all_invalid("url", ["http://1.2.3/", "http://0x7f.1/", "http://a.com\\x", "http://[::1", "http://[::1]x/", "http://h:abc/", "http://h:65536/"])
+    _all_valid("url", ["http://h:65535/", "http://u@h:1/", "http://[::1]:80", "http://h?q", "http://h#f"])
+    assert(validate.url_problem("http://h:0/") == "the port 0 is not from 1 to 65535")
+    assert((validate.url_problem("http://1.2.3/") ?? "").contains("3 parts"))
+}

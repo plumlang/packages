@@ -1,0 +1,662 @@
+## validate: check common text formats and say what is wrong.
+##
+## Every format has two functions: `NAME_problem(text) -> str?` gives the
+## reason the text isn't valid (or `none` when it is), and
+## `is_NAME(text) -> bool` gives only the answer.
+##
+## ```plum
+## seed validate
+## drop(validate.is_email("ada@example.com"))   # good
+## drop(validate.ipv4_problem("10.0.0.256"))    # part 4, '256', is more than 255
+## ```
+
+seed url
+seed utf8
+
+root _HEX = "0123456789abcdefABCDEF"
+root _ATEXT = "!#$%&'*+-/=?^_`\{|\}~"
+
+## The formats `problem` and `is_valid` know, by name.
+root FORMATS = ["email", "url", "ipv4", "ipv6", "ip", "hostname", "uuid", "date", "time", "datetime"]
+
+branch _is_ascii_letter(ch: str) -> bool => (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z")
+
+branch _is_ascii_digit(ch: str) -> bool => ch >= "0" and ch <= "9"
+
+branch _is_hex(ch: str) -> bool => len(ch) == 1 and _HEX.contains(ch)
+
+branch _all_digits(text: str) -> bool => text != "" and text.chars().all((c) => _is_ascii_digit(c))
+
+# ---------------------------------------------------------------- IPv4
+
+## Why `text` isn't an IPv4 address in dotted-decimal form (four numbers
+## from 0 to 255, like `192.168.0.1`), or `none` if it is one. Leading
+## zeros (`010`) are refused, since some systems read them as octal.
+branch ipv4_problem(text: str) -> str? {
+    if text == "" {
+        return "it is empty"
+    }
+    plant parts = text.split(".")
+    if len(parts) != 4 {
+        return "it has {len(parts)} parts separated by dots, not 4"
+    }
+    for i, part in parts.enumerate() {
+        if part == "" {
+            return "part {i + 1} is empty"
+        }
+        if not _all_digits(part) {
+            return "part {i + 1}, '{part}', is not a decimal number"
+        }
+        if len(part) > 1 and part[0] == "0" {
+            return "part {i + 1}, '{part}', has a leading zero"
+        }
+        if len(part) > 3 or int(part) > 255 {
+            return "part {i + 1}, '{part}', is more than 255"
+        }
+    }
+    return none
+}
+
+## Is `text` an IPv4 address (see `ipv4_problem`)?
+branch is_ipv4(text: str) -> bool => ipv4_problem(text) == none
+
+# ---------------------------------------------------------------- IPv6
+
+branch _groups_problem(groups: list[str], side: str) -> str? {
+    for g in groups {
+        if g == "" {
+            return "an empty group {side}(only one '::' may stand for zeros)"
+        }
+        if len(g) > 4 {
+            return "the group '{g}' has more than 4 hex digits"
+        }
+        for ch in g.chars() {
+            if not _is_hex(ch) {
+                return "the group '{g}' has '{ch}', which is not a hex digit"
+            }
+        }
+    }
+    return none
+}
+
+## Why `text` isn't an IPv6 address in the text forms of RFC 4291 (eight
+## groups of up to four hex digits, `::` for one run of zero groups, and
+## an IPv4 address as the last 32 bits, like `::ffff:192.0.2.1`), or
+## `none` if it is one. Brackets, prefix lengths (`/64`) and zone ids
+## (`%eth0`) are not part of an address and are refused.
+branch ipv6_problem(text: str) -> str? {
+    if text == "" {
+        return "it is empty"
+    }
+    if text.contains("%") {
+        return "it has a zone id ('%'), which this check doesn't accept"
+    }
+    if text.contains("/") {
+        return "it has a prefix length ('/'); give the address alone"
+    }
+    if text.starts_with("[") or text.ends_with("]") {
+        return "it has brackets; give the address alone"
+    }
+    if text.count("::") > 1 {
+        return "'::' appears more than once"
+    }
+    if text.contains(":::") {
+        return "it has ':::'"
+    }
+    plant body = text
+    plant v4_groups = 0
+    plant colon = _last_index(text, ":")
+    if colon == -1 {
+        return "it has no ':'"
+    }
+    plant tail = text[colon + 1..len(text)]
+    if tail.contains(".") {
+        if plant why = ipv4_problem(tail) {
+            return "the embedded IPv4 address '{tail}' is wrong: {why}"
+        }
+        v4_groups = 2
+        body = text[0..colon + 1]
+        if not body.ends_with("::") {
+            body = text[0..colon]
+        }
+    }
+    if plant at = body.find("::") {
+        plant left = body[0..at]
+        plant right = body[at + 2..len(body)]
+        plant lg: list[str] = if left == "" { [] } else { left.split(":") }
+        plant rg: list[str] = if right == "" { [] } else { right.split(":") }
+        if plant why = _groups_problem(lg, "") {
+            return why
+        }
+        if plant why = _groups_problem(rg, "") {
+            return why
+        }
+        plant total = len(lg) + len(rg) + v4_groups
+        if total > 7 {
+            return "it has {total} groups besides '::', which must stand for at least one"
+        }
+        return none
+    }
+    plant groups = body.split(":")
+    if plant why = _groups_problem(groups, "") {
+        return why
+    }
+    plant total = len(groups) + v4_groups
+    if total != 8 {
+        return "it has {total} groups, not 8 (use '::' to leave out zero groups)"
+    }
+    return none
+}
+
+## Is `text` an IPv6 address (see `ipv6_problem`)?
+branch is_ipv6(text: str) -> bool => ipv6_problem(text) == none
+
+## Why `text` is neither an IPv4 nor an IPv6 address, or `none` if it is
+## one of them.
+branch ip_problem(text: str) -> str? {
+    if text.contains(":") {
+        if plant why = ipv6_problem(text) {
+            return "not an IPv6 address: {why}"
+        }
+        return none
+    }
+    if plant why = ipv4_problem(text) {
+        return "not an IPv4 address: {why}"
+    }
+    return none
+}
+
+## Is `text` an IPv4 or IPv6 address?
+branch is_ip(text: str) -> bool => ip_problem(text) == none
+
+branch _last_index(text: str, part: str) -> int {
+    plant chars = text.chars()
+    plant i = len(chars) - 1
+    while i >= 0 {
+        if chars[i] == part {
+            return i
+        }
+        i -= 1
+    }
+    return -1
+}
+
+# ---------------------------------------------------------------- hostnames
+
+## Why `text` isn't a host name by RFC 1123 (labels of 1 to 63 ASCII
+## letters, digits and hyphens, not starting or ending with a hyphen,
+## separated by dots, at most 253 characters; one final dot is allowed),
+## or `none` if it is one. Internationalized names must be given in
+## Punycode (`xn--...`).
+branch hostname_problem(text: str) -> str? {
+    if text == "" {
+        return "it is empty"
+    }
+    plant name = text
+    if name.ends_with(".") and name != "." {
+        name = name[0..len(name) - 1]
+    }
+    if len(name) > 253 {
+        return "it is {len(name)} characters long; the limit is 253"
+    }
+    for i, label in name.split(".").enumerate() {
+        if label == "" {
+            return "label {i + 1} is empty"
+        }
+        if len(label) > 63 {
+            return "label {i + 1} is {len(label)} characters long; the limit is 63"
+        }
+        for ch in label.chars() {
+            if not (_is_ascii_letter(ch) or _is_ascii_digit(ch) or ch == "-") {
+                if utf8.code(ch) > 127 {
+                    return "label {i + 1}, '{label}', has the non-ASCII character '{ch}'; write the name in Punycode (xn--)"
+                }
+                return "label {i + 1}, '{label}', has '{ch}'; only letters, digits and '-' are allowed"
+            }
+        }
+        if label.starts_with("-") or label.ends_with("-") {
+            return "label {i + 1}, '{label}', starts or ends with '-'"
+        }
+    }
+    return none
+}
+
+## Is `text` a host name (see `hostname_problem`)?
+branch is_hostname(text: str) -> bool => hostname_problem(text) == none
+
+# ---------------------------------------------------------------- email
+
+branch _local_problem(local: str) -> str? {
+    if local == "" {
+        return "the part before '@' is empty"
+    }
+    if len(local) > 64 {
+        return "the part before '@' is {len(local)} characters long; the limit is 64"
+    }
+    if local.starts_with("\"") {
+        if len(local) < 2 or not local.ends_with("\"") {
+            return "the quoted part before '@' isn't closed"
+        }
+        plant inner = local[1..len(local) - 1].chars()
+        plant i = 0
+        while i < len(inner) {
+            plant ch = inner[i]
+            plant code = utf8.code(ch)
+            if ch == "\\" {
+                if i + 1 >= len(inner) {
+                    return "the quoted part ends with a lone '\\'"
+                }
+                i += 2
+                continue
+            }
+            if ch == "\"" {
+                return "a '\"' inside the quoted part must be escaped"
+            }
+            if code < 32 or code > 126 {
+                return "the quoted part has a character that isn't printable ASCII"
+            }
+            i += 1
+        }
+        return none
+    }
+    if local.starts_with(".") or local.ends_with(".") {
+        return "the part before '@' starts or ends with '.'"
+    }
+    if local.contains("..") {
+        return "the part before '@' has '..'"
+    }
+    for ch in local.chars() {
+        if not (_is_ascii_letter(ch) or _is_ascii_digit(ch) or ch == "." or _ATEXT.contains(ch)) {
+            return "the part before '@' has '{ch}', which needs quotes"
+        }
+    }
+    return none
+}
+
+## Why `text` isn't an email address, or `none` if it is one. The check
+## is a practical subset of RFC 5321 and 5322: a local part of at most 64
+## characters (a dot-atom, or a quoted string), `@`, and a domain that is
+## a host name (see `hostname_problem`) or an address literal
+## (`[192.0.2.1]`, `[IPv6:2001:db8::1]`); 254 characters in all. Unless
+## `require_tld` is bad, the domain needs at least two labels and a
+## top-level label that isn't all digits (so `ada@localhost` is refused).
+## Comments, folding white space and non-ASCII (RFC 6531) addresses are
+## refused.
+branch email_problem(text: str, require_tld: bool = good) -> str? {
+    if text == "" {
+        return "it is empty"
+    }
+    if len(text) > 254 {
+        return "it is {len(text)} characters long; the limit is 254"
+    }
+    plant at = _last_index(text, "@")
+    if at == -1 {
+        return "it has no '@'"
+    }
+    plant local = text[0..at]
+    plant domain = text[at + 1..len(text)]
+    if plant why = _local_problem(local) {
+        return why
+    }
+    if domain == "" {
+        return "the domain after '@' is empty"
+    }
+    if domain.starts_with("[") {
+        if not domain.ends_with("]") {
+            return "the address literal after '@' isn't closed with ']'"
+        }
+        plant inside = domain[1..len(domain) - 1]
+        if inside.starts_with("IPv6:") {
+            if plant why = ipv6_problem(inside[5..len(inside)]) {
+                return "the IPv6 address after '@' is wrong: {why}"
+            }
+            return none
+        }
+        if plant why = ipv4_problem(inside) {
+            return "the address after '@' is wrong: {why}"
+        }
+        return none
+    }
+    if domain.ends_with(".") {
+        return "the domain ends with '.'"
+    }
+    if plant why = hostname_problem(domain) {
+        return "the domain is wrong: {why}"
+    }
+    if require_tld {
+        plant labels = domain.split(".")
+        if len(labels) < 2 {
+            return "the domain '{domain}' has no top-level domain (like .com)"
+        }
+        if _all_digits(labels[len(labels) - 1]) {
+            return "the top-level domain '{labels[len(labels) - 1]}' is all digits"
+        }
+    }
+    return none
+}
+
+## Is `text` an email address (see `email_problem`)?
+branch is_email(text: str, require_tld: bool = good) -> bool => email_problem(text, require_tld) == none
+
+# ---------------------------------------------------------------- URLs
+
+## Why `text` isn't an absolute URL with one of `schemes` (by default
+## http and https), or `none` if it is one. The scheme must be followed
+## by `//` and a host: a host name (see `hostname_problem`), an IPv4
+## address, or an IPv6 address in brackets; a port, if given, is 1 to
+## 65535. Spaces, control characters and backslashes are refused, and
+## the host is checked as written (`http://1.2.3/` is refused, though
+## browsers read it as 1.2.0.3). Pass `schemes: []`
+## to accept any scheme that has a `//` host.
+branch url_problem(text: str, schemes: list[str] = ["http", "https"]) -> str? {
+    if text == "" {
+        return "it is empty"
+    }
+    for ch in text.chars() {
+        plant code = utf8.code(ch)
+        if code <= 32 or code == 127 {
+            return "it has a space or control character"
+        }
+    }
+    plant colon = text.find(":") ?? -1
+    if colon <= 0 {
+        return "it has no scheme (like https:)"
+    }
+    plant scheme = text[0..colon].lower()
+    for i, ch in scheme.chars().enumerate() {
+        plant ok = _is_ascii_letter(ch) or (i > 0 and (_is_ascii_digit(ch) or ch == "+" or ch == "-" or ch == "."))
+        if not ok {
+            return "the scheme '{text[0..colon]}' isn't valid"
+        }
+    }
+    if len(schemes) > 0 and not schemes.contains(scheme) {
+        return "the scheme '{scheme}' isn't one of {schemes.join(", ")}"
+    }
+    if not text[colon + 1..len(text)].starts_with("//") {
+        return "there is no '//' and host after '{scheme}:'"
+    }
+    if text.contains("\\") {
+        return "it has a backslash"
+    }
+    if (try url.parse(text)) == none {
+        return "it can't be read as a URL"
+    }
+    plant authority = text[colon + 3..len(text)]
+    for i, ch in authority.chars().enumerate() {
+        if ch == "/" or ch == "?" or ch == "#" {
+            authority = authority[0..i]
+            break
+        }
+    }
+    plant at = _last_index(authority, "@")
+    plant hostport = authority[at + 1..len(authority)]
+    plant host = hostport
+    plant port = ""
+    if hostport.starts_with("[") {
+        plant close = hostport.find("]") ?? -1
+        if close == -1 {
+            return "the IPv6 host has no closing ']'"
+        }
+        host = hostport[0..close + 1]
+        plant after = hostport[close + 1..len(hostport)]
+        if after != "" {
+            if not after.starts_with(":") {
+                return "there is '{after}' after the IPv6 host"
+            }
+            port = after[1..len(after)]
+        }
+    } else if plant c = hostport.find(":") {
+        host = hostport[0..c]
+        port = hostport[c + 1..len(hostport)]
+    }
+    if host == "" {
+        return "it has no host"
+    }
+    if host.starts_with("[") {
+        if plant why = ipv6_problem(host[1..len(host) - 1]) {
+            return "the host is wrong: {why}"
+        }
+    } else if _numeric_last_label(host) {
+        if plant why = ipv4_problem(host) {
+            return "the host is wrong: {why}"
+        }
+    } else if plant why = hostname_problem(host) {
+        return "the host is wrong: {why}"
+    }
+    if port != "" {
+        if not _all_digits(port) {
+            return "the port '{port}' is not a number"
+        }
+        if len(port) > 5 or int(port) < 1 or int(port) > 65535 {
+            return "the port {port} is not from 1 to 65535"
+        }
+    }
+    return none
+}
+
+# A host whose last label is a number is an IPv4 address to a URL reader.
+branch _numeric_last_label(host: str) -> bool {
+    plant labels = host.split(".")
+    plant last = labels[len(labels) - 1]
+    return _all_digits(last) or last.lower().starts_with("0x")
+}
+
+## Is `text` an absolute URL (see `url_problem`)?
+branch is_url(text: str, schemes: list[str] = ["http", "https"]) -> bool => url_problem(text, schemes) == none
+
+# ---------------------------------------------------------------- UUIDs
+
+## Why `text` isn't a UUID in its standard form, 8-4-4-4-12 hex digits
+## like `123e4567-e89b-12d3-a456-426614174000` (either case), or `none`
+## if it is one. Any version and variant is accepted; braces, `urn:uuid:`
+## and the form without hyphens are refused.
+branch uuid_problem(text: str) -> str? {
+    if len(text) != 36 {
+        return "it has {len(text)} characters, not 36"
+    }
+    for i, ch in text.chars().enumerate() {
+        if i == 8 or i == 13 or i == 18 or i == 23 {
+            if ch != "-" {
+                return "character {i + 1} should be '-', not '{ch}'"
+            }
+        } else if not _is_hex(ch) {
+            return "character {i + 1}, '{ch}', is not a hex digit"
+        }
+    }
+    return none
+}
+
+## Is `text` a UUID (see `uuid_problem`)?
+branch is_uuid(text: str) -> bool => uuid_problem(text) == none
+
+# ---------------------------------------------------------------- dates and times
+
+## Is `year` a leap year in the Gregorian calendar?
+branch is_leap_year(year: int) -> bool => (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+## The number of days in a month (1 to 12) of a year.
+branch days_in_month(year: int, month: int) -> int {
+    if month == 2 {
+        return if is_leap_year(year) { 29 } else { 28 }
+    }
+    if month == 4 or month == 6 or month == 9 or month == 11 {
+        return 30
+    }
+    return 31
+}
+
+branch _number(text: str, what: str, low: int, high: int) -> str? {
+    if not _all_digits(text) {
+        return "the {what} '{text}' is not a number"
+    }
+    plant n = int(text)
+    if n < low or n > high {
+        return "the {what} {text} is not from {low} to {high}"
+    }
+    return none
+}
+
+## Why `text` isn't a calendar date in ISO 8601 extended form,
+## `YYYY-MM-DD` (like `2024-02-29`), or `none` if it is one. The day must
+## exist: `2023-02-29` is refused, since 2023 isn't a leap year.
+branch date_problem(text: str) -> str? {
+    if len(text) != 10 or text[4] != "-" or text[7] != "-" {
+        return "it isn't in the form YYYY-MM-DD"
+    }
+    if plant why = _number(text[0..4], "year", 0, 9999) {
+        return why
+    }
+    if plant why = _number(text[5..7], "month", 1, 12) {
+        return why
+    }
+    plant year = int(text[0..4])
+    plant month = int(text[5..7])
+    if plant why = _number(text[8..10], "day", 1, days_in_month(year, month)) {
+        return "{why} (the days in {text[0..7]})"
+    }
+    return none
+}
+
+## Is `text` an ISO 8601 date (see `date_problem`)?
+branch is_date(text: str) -> bool => date_problem(text) == none
+
+branch _offset_problem(text: str) -> str? {
+    if text == "Z" or text == "z" {
+        return none
+    }
+    if len(text) != 6 or (text[0] != "+" and text[0] != "-") or text[3] != ":" {
+        return "the offset '{text}' isn't Z or ±HH:MM"
+    }
+    if plant why = _number(text[1..3], "offset hour", 0, 23) {
+        return why
+    }
+    return _number(text[4..6], "offset minute", 0, 59)
+}
+
+branch _split_offset(text: str) -> int {
+    for i, ch in text.chars().enumerate() {
+        if ch == "Z" or ch == "z" or ch == "+" or ch == "-" {
+            return i
+        }
+    }
+    return len(text)
+}
+
+## Why `text` isn't a time of day in ISO 8601 extended form, or `none`
+## if it is one: `HH:MM`, `HH:MM:SS` or `HH:MM:SS.fraction`, optionally
+## followed by `Z` or an offset `±HH:MM`. Hours are 00 to 23; a second
+## of 60 is accepted only at 23:59 (a leap second). With `require_offset`
+## the offset must be there (as RFC 3339 requires).
+branch time_problem(text: str, require_offset: bool = bad) -> str? {
+    plant cut = _split_offset(text)
+    plant clock = text[0..cut]
+    plant offset = text[cut..len(text)]
+    if offset == "" {
+        if require_offset {
+            return "it has no offset (Z or ±HH:MM)"
+        }
+    } else if plant why = _offset_problem(offset) {
+        return why
+    }
+    if len(clock) < 5 or clock[2] != ":" {
+        return "it isn't in the form HH:MM or HH:MM:SS"
+    }
+    if plant why = _number(clock[0..2], "hour", 0, 23) {
+        return why
+    }
+    if plant why = _number(clock[3..5], "minute", 0, 59) {
+        return why
+    }
+    if len(clock) == 5 {
+        return none
+    }
+    if len(clock) < 8 or clock[5] != ":" {
+        return "it isn't in the form HH:MM or HH:MM:SS"
+    }
+    plant leap = clock[0..5] == "23:59"
+    if plant why = _number(clock[6..8], "second", 0, if leap { 60 } else { 59 }) {
+        return why
+    }
+    if len(clock) == 8 {
+        return none
+    }
+    if clock[8] != "." or len(clock) == 9 or not _all_digits(clock[9..len(clock)]) {
+        return "the fraction of a second '{clock[8..len(clock)]}' isn't a '.' and digits"
+    }
+    return none
+}
+
+## Is `text` an ISO 8601 time (see `time_problem`)?
+branch is_time(text: str, require_offset: bool = bad) -> bool => time_problem(text, require_offset) == none
+
+## Why `text` isn't an ISO 8601 date and time, `YYYY-MM-DDTHH:MM:SS`
+## with the time as `time_problem` reads it (like
+## `2024-02-29T13:45:00.5+01:00`), or `none` if it is one. A small `t`
+## or a space may stand for the `T`, as RFC 3339 allows. With
+## `require_offset` the offset must be there.
+branch datetime_problem(text: str, require_offset: bool = bad) -> str? {
+    if len(text) < 11 {
+        return "it is too short for YYYY-MM-DDTHH:MM"
+    }
+    plant sep = text[10]
+    if sep != "T" and sep != "t" and sep != " " {
+        return "the date and time must be separated by 'T', not '{sep}'"
+    }
+    if plant why = date_problem(text[0..10]) {
+        return "the date is wrong: {why}"
+    }
+    if plant why = time_problem(text[11..len(text)], require_offset) {
+        return "the time is wrong: {why}"
+    }
+    return none
+}
+
+## Is `text` an ISO 8601 date and time (see `datetime_problem`)?
+branch is_datetime(text: str, require_offset: bool = bad) -> bool => datetime_problem(text, require_offset) == none
+
+# ---------------------------------------------------------------- by name
+
+## Why `text` isn't in `format`, one of `FORMATS` ("email", "url",
+## "ipv4", "ipv6", "ip", "hostname", "uuid", "date", "time",
+## "datetime"), with each format's defaults; `none` if it is. Throws a
+## `ValueError` for an unknown format.
+branch problem(format: str, text: str) -> str? {
+    match format {
+        "email" => {
+            return email_problem(text)
+        }
+        "url" => {
+            return url_problem(text)
+        }
+        "ipv4" => {
+            return ipv4_problem(text)
+        }
+        "ipv6" => {
+            return ipv6_problem(text)
+        }
+        "ip" => {
+            return ip_problem(text)
+        }
+        "hostname" => {
+            return hostname_problem(text)
+        }
+        "uuid" => {
+            return uuid_problem(text)
+        }
+        "date" => {
+            return date_problem(text)
+        }
+        "time" => {
+            return time_problem(text)
+        }
+        "datetime" => {
+            return datetime_problem(text)
+        }
+        else => {
+            throw ValueError("validate.problem: unknown format '{format}'; known: {FORMATS.join(", ")}")
+        }
+    }
+}
+
+## Is `text` in `format` (see `problem`)?
+branch is_valid(format: str, text: str) -> bool => problem(format, text) == none
