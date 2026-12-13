@@ -11,6 +11,10 @@ them.
 plum add cookies
 ```
 
+cookies 1.1 needs Plumlang 2.4 or later, for `net.http`'s repeated
+headers (`res.add_header`, `res.headers_all`). On Plumlang 2.3, use
+cookies 1.0.
+
 ## Example
 
 ```plum
@@ -65,9 +69,9 @@ attribute left at its default is left out:
 | Call | |
 |---|---|
 | `c.to_header() -> str` | the `Set-Cookie` value; throws `ValueError` if the cookie is invalid |
-| `cookies.set(res, c) -> Response` | add a `Set-Cookie` header to a response (call it once per cookie) |
+| `cookies.set(res, c) -> Response` | add a `Set-Cookie` header to a response (call it once per cookie; each is a header line of its own) |
 | `cookies.clear(res, name, path = "/", domain = "")` | delete a cookie in the browser: an empty value that has expired |
-| `cookies.set_cookie_headers(res) -> list[str]` | the `Set-Cookie` values on a response |
+| `cookies.set_cookie_headers(res) -> list[str]` | the `Set-Cookie` values of a response, set by a server or received by a client |
 | `cookies.check(c)` | throw a `ValueError` saying what is wrong, if anything |
 | `cookies.is_valid_name(name)`, `cookies.is_valid_value(value)` | the character rules |
 
@@ -81,6 +85,7 @@ and `__Secure-` / `__Host-` names that break their prefix's rules.
 
 | Call | |
 |---|---|
+| `cookies.received(res) -> list[Cookie]` | every cookie a client's response set, in order; unreadable `Set-Cookie` headers are skipped |
 | `cookies.parse_set_cookie(text) -> Cookie` | a `Set-Cookie` value as a `Cookie`; unknown attributes are ignored, an unreadable `Expires` is left out, a negative `Max-Age` becomes 0; `ValueError` without `name=value` |
 | `cookies.is_expired(c, received, now = time.now()) -> bool` | has it expired? `Max-Age` counts from `received` |
 
@@ -97,14 +102,8 @@ secrets in cookies.
 
 ## Limitations
 
-- `net.http` keeps one value per header name. `cookies.set` writes the
-  second and later cookies into the same header value, separated by a line
-  break and `set-cookie: `, which the server sends as separate
-  `Set-Cookie` lines; that is what browsers need. Set cookies only with
-  `cookies.set`, and read them back with `set_cookie_headers`.
-- On the client side, `http.get` keeps only the last `Set-Cookie` header of
-  a response, so a client sees one cookie per response. There is no cookie
-  jar.
+- There is no cookie jar: a client reads cookies with `received` and
+  sends them back itself.
 - Values are not encoded or decoded for you.
 
 ## License

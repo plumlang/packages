@@ -156,6 +156,30 @@ branch test_server_sends_each_cookie_on_its_own_line() {
     assert(raw.ends_with("seen 7"), "got {raw}")
 }
 
+branch test_client_receives_every_cookie() {
+    plant app = http.server()
+    app.log_errors = bad
+    app.get("/", (req) => {
+        plant res = http.text("ok")
+        cookies.set(res, cookies.Cookie("visits", "1", path: "/"))
+        cookies.set(res, cookies.Cookie("theme", "dark", http_only: good))
+        return res
+    })
+    plant port = app.start(0, host: "127.0.0.1")
+    plant res = http.get("http://127.0.0.1:{port}/", timeout: 5.0)
+    app.stop()
+    assert(cookies.set_cookie_headers(res) == ["visits=1; Path=/", "theme=dark; HttpOnly"], "got {cookies.set_cookie_headers(res)}")
+    plant got = cookies.received(res)
+    assert(len(got) == 2 and got[0].name == "visits" and got[0].path == "/", "got {got}")
+    assert(got[1].name == "theme" and got[1].value == "dark" and got[1].http_only, "got {got}")
+}
+
+branch test_received_skips_unreadable_headers() {
+    plant res = http.text("ok").add_header("set-cookie", "no-equals").add_header("set-cookie", "a=1")
+    plant got = cookies.received(res)
+    assert(len(got) == 1 and got[0].name == "a", "got {got}")
+}
+
 # ---- reading Set-Cookie ----
 
 branch test_parse_set_cookie_attributes() {

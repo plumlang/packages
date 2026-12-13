@@ -78,7 +78,7 @@ tools/
   release.sh         tag a package and open its publish request
 ```
 
-The packages must work with the latest **released** `plum` (2.3.0 now):
+The packages must work with the latest **released** `plum` (2.4.0 now):
 Orchard builds them with it, and CI checks them with it.
 
 ## Adding a package

@@ -202,18 +202,11 @@ branch get(req: http.Request, name: str) -> str? => all(req).get(name)
 
 ## Add a `Set-Cookie` header for `c` to `res`, and return `res`.
 ##
-## A response may set several cookies. `net.http` keeps one value per
-## header name, so the second and later cookies are joined to the header
-## with a line break and `set-cookie: `, which writes them as separate
-## header lines. Use `set_cookie_headers(res)` to read them back.
+## A response may set several cookies: each is a `Set-Cookie` header of
+## its own (`res.add_header`). Use `set_cookie_headers(res)` to read them
+## back.
 branch set(res: http.Response, c: Cookie) -> http.Response {
-    plant line = c.to_header()
-    if plant old = res.headers.get("set-cookie") {
-        res.headers["set-cookie"] = old + "\r\nset-cookie: " + line
-    } else {
-        res.headers["set-cookie"] = line
-    }
-    return res
+    return res.add_header("set-cookie", c.to_header())
 }
 
 ## Tell the browser to delete a cookie: an empty value that has already
@@ -222,12 +215,19 @@ branch clear(res: http.Response, name: str, path: str = "/", domain: str = "") -
     return set(res, Cookie(name, "", max_age: 0, expires: 0.0, domain: domain, path: path))
 }
 
-## The `Set-Cookie` values `set` has put on a response, one per cookie.
-branch set_cookie_headers(res: http.Response) -> list[str] {
-    plant out: list[str] = []
-    if plant joined = res.headers.get("set-cookie") {
-        for line in joined.split("\r\nset-cookie: ") {
-            out.push(line)
+## The `Set-Cookie` values of a response, one per cookie: those `set` has
+## put on a server's response, or those a client received.
+branch set_cookie_headers(res: http.Response) -> list[str] => res.headers_all("set-cookie")
+
+## The cookies a client received in a response's `Set-Cookie` headers, in
+## order. A header that `parse_set_cookie` can't read is skipped.
+branch received(res: http.Response) -> list[Cookie] {
+    plant out: list[Cookie] = []
+    for text in set_cookie_headers(res) {
+        try {
+            out.push(parse_set_cookie(text))
+        } catch e: ValueError {
+            # no name=value: browsers ignore it too
         }
     }
     return out
