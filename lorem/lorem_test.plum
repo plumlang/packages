@@ -1,0 +1,153 @@
+seed test
+seed ./lorem
+
+branch test_known_output_is_stable() {
+    # pinned: a new release must not change the text a variant gives
+    assert(lorem.sentence() == "Ut accumsan fermentum integer ligula turpis lacinia pulvinar facilisis varius, facilisis elit aliqua.", lorem.sentence())
+    assert(lorem.words(3, variant: 7) == "esse cillum facilisis", lorem.words(3, variant: 7))
+}
+
+branch test_same_variant_same_text() {
+    for v in [0, 1, 42, -5, 2147483646, 9_000_000_000] {
+        assert(lorem.paragraph(variant: v) == lorem.paragraph(variant: v), "variant {v}")
+        plant a = lorem.Generator(v)
+        plant b = lorem.Generator(v)
+        assert(a.words(20) == b.words(20))
+        assert(a.sentence() == b.sentence())
+        assert(a.variant == v)
+    }
+}
+
+branch test_variants_differ() {
+    plant none_yet: list[str] = []
+    plant seen = set(none_yet)
+    for v in 0..50 {
+        seen.add(lorem.words(5, variant: v))
+    }
+    assert(len(seen) == 50, "only {len(seen)} different")
+}
+
+branch test_generator_moves_on() {
+    plant g = lorem.Generator(3)
+    plant first = g.sentence()
+    plant second = g.sentence()
+    assert(first != second)
+}
+
+branch test_words_count() {
+    for n in [0, 1, 2, 10, 100] {
+        plant text = lorem.words(n, variant: n)
+        if n == 0 {
+            assert(text == "")
+        } else {
+            assert(len(text.split(" ")) == n, "{n}: {text}")
+        }
+    }
+}
+
+branch test_words_never_repeat_in_a_row() {
+    plant ws = lorem.words(500, variant: 9).split(" ")
+    for i in 1..len(ws) {
+        assert(ws[i] != ws[i - 1], "{ws[i]} twice at {i}")
+    }
+    for w in ws {
+        assert(w in lorem.WORDS, w)
+    }
+}
+
+branch test_sentence_shape() {
+    plant g = lorem.Generator(11)
+    for _i in 0..50 {
+        plant s = g.sentence()
+        assert(s.ends_with("."), s)
+        assert(s[0] == s[0].upper(), s)
+        plant n = len(s.split(" "))
+        assert(n >= 6 and n <= 14, "{n} words: {s}")
+    }
+    plant short = g.sentence(min_words: 1, max_words: 1)
+    assert(len(short.split(" ")) == 1 and short.ends_with("."), short)
+}
+
+branch test_sentences_and_paragraphs() {
+    plant text = lorem.sentences(4, variant: 2)
+    assert(text.count(".") == 4, text)
+    plant ps = lorem.paragraphs(3, variant: 5)
+    assert(len(ps) == 3)
+    assert(ps[0].starts_with(lorem.CLASSIC))
+    assert(not ps[1].starts_with("Lorem ipsum"))
+    plant plain = lorem.paragraphs(2, variant: 5, classic: bad)
+    assert(not plain[0].starts_with(lorem.CLASSIC))
+    assert(len(lorem.paragraphs(0)) == 0)
+    plant g = lorem.Generator(1)
+    plant p = g.paragraph(min_sentences: 2, max_sentences: 2)
+    assert(p.count(".") == 2, p)
+}
+
+branch test_title() {
+    plant t = lorem.title(variant: 4)
+    plant ws = t.split(" ")
+    assert(len(ws) == 4, t)
+    for w in ws {
+        assert(w[0] == w[0].upper(), t)
+    }
+    assert(len(lorem.title(1).split(" ")) == 1)
+}
+
+branch test_text_length() {
+    for length in [0, 1, 2, 10, 60, 100, 500, 2000] {
+        plant t = lorem.text(length, variant: length)
+        assert(len(t) <= length, "{length}: {len(t)} {t}")
+        if length >= 20 {
+            assert(len(t) > 0, "{length}: empty")
+            assert(t.ends_with("."), t)
+            assert(not t.ends_with(",."), t)
+        }
+    }
+}
+
+branch test_number() {
+    plant g = lorem.Generator(8)
+    plant none_yet: list[int] = []
+    plant seen = set(none_yet)
+    for _i in 0..500 {
+        plant n = g.number(1, 6)
+        assert(n >= 1 and n <= 6, "{n}")
+        seen.add(n)
+    }
+    assert(len(seen) == 6)
+    assert(g.number(5, 5) == 5)
+}
+
+branch test_errors() {
+    plant g = lorem.Generator()
+    plant cases: list[() -> none] = [
+        () => {
+            g.words(-1)
+        },
+        () => {
+            g.sentences(-2)
+        },
+        () => {
+            g.paragraphs(-1)
+        },
+        () => {
+            g.text(-1)
+        },
+        () => {
+            g.number(3, 2)
+        },
+        () => {
+            g.sentence(min_words: 5, max_words: 4)
+        },
+        () => {
+            g.sentence(min_words: 0)
+        },
+        () => {
+            g.paragraph(min_sentences: 0)
+        },
+    ]
+    for i, f in cases.enumerate() {
+        plant e = test.throws(f)
+        assert(e is ValueError, "case {i}: {type_of(e)}")
+    }
+}

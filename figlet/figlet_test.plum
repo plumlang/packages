@@ -1,0 +1,252 @@
+seed test
+seed utf8
+seed ./figlet
+
+# A FIGlet font for the tests: every printable ASCII character is drawn as
+# itself twice ("A" is "AA"), unless `glyphs` gives its rows.
+branch _flf(height: int, layout_numbers: str, glyphs: map[str, list[str]], extra: str = "") -> str {
+    plant lines: list[str] = ["flf2a$ {height} {height} 8 {layout_numbers}", "a test font"]
+    for code in 32..127 {
+        plant ch = utf8.char(code)
+        plant rows: list[str] = []
+        for _i in 0..height {
+            rows.push(ch + ch)
+        }
+        if plant given = glyphs.get(ch) {
+            rows = given
+        }
+        for i, row in rows.enumerate() {
+            lines.push(if i == height - 1 { row + "@@" } else { row + "@" })
+        }
+    }
+    return lines.join("\n") + "\n" + extra
+}
+
+# old_layout 0, 1 comment line, then print direction 0 and full_layout
+branch _font(full_layout: int, glyphs: map[str, list[str]]) -> figlet.Font => figlet.parse_font(_flf(1, "0 1 0 {full_layout}", glyphs))
+
+# the seven German characters, which come right after ASCII
+branch _german() -> str {
+    plant out = ""
+    for code in [196, 214, 220, 228, 246, 252, 223] {
+        out += "{utf8.char(code)}{utf8.char(code)}@@\n"
+    }
+    return out
+}
+
+branch _no_glyphs() -> map[str, list[str]] => {:}
+
+branch test_builtin_fonts() {
+    assert(figlet.fonts() == ["standard", "block"])
+    plant f = figlet.font("standard")
+    assert(f.height == 6 and f.layout == "full", "{f.height} {f.layout}")
+    for code in 32..127 {
+        assert(f.has(utf8.char(code)), "no glyph for {code}")
+    }
+    assert(len(f.glyphs) == 95)
+    plant e = test.throws(() => {
+        figlet.font("comic")
+    })
+    assert(e is ValueError and e.message.contains("standard, block"), e.message)
+}
+
+branch test_render_standard_known_output() {
+    plant want = [
+        "#   #  ###",
+        "#   # #   #",
+        "##### #####",
+        "#   # #   #",
+        "#   # #   #",
+        "",
+    ].join("\n")
+    plant got = figlet.render("HA")
+    assert(got == want, "\n{got}")
+}
+
+branch test_render_block_font() {
+    plant got = figlet.render("I", font_name: "block")
+    assert(got == "███\n █\n █\n █\n███\n", "\n{got}")
+}
+
+branch test_every_character_renders() {
+    plant f = figlet.font("standard")
+    for code in 33..127 {
+        plant ch = utf8.char(code)
+        plant lines = f.render(ch).split("\n")
+        assert(len(lines) == 6, "{ch}: {len(lines)} lines")
+        assert(lines.any((l) => l.contains("#")), "{ch} has no ink")
+    }
+    assert(f.render(" ") == "\n\n\n\n\n")
+}
+
+branch test_lowercase_descenders() {
+    plant lines = figlet.render("gy").split("\n")
+    assert(lines[5].contains("#"), "no descender: {lines}")
+    plant upper = figlet.render("GY").split("\n")
+    assert(upper[5] == "", "capitals have no descender")
+}
+
+branch test_unknown_characters_are_left_out() {
+    assert(figlet.render("AéB") == figlet.render("AB"))
+    assert(figlet.render("é") == "\n\n\n\n\n")
+}
+
+branch test_lines_and_width() {
+    plant two = figlet.render("A\nB").split("\n")
+    assert(len(two) == 12, "{len(two)}")
+    plant wrapped = figlet.render("AB CD EF", width: 14).split("\n")
+    assert(len(wrapped) == 18, "{len(wrapped)} lines")
+    for line in wrapped {
+        assert(len(line) <= 14, line)
+    }
+    # a single word wider than the width still comes out, on its own
+    assert(len(figlet.render("ABCDEFG", width: 5).split("\n")) == 6)
+}
+
+branch test_no_trailing_spaces() {
+    for line in figlet.render("Hi there!").split("\n") {
+        assert(not line.ends_with(" "), "[{line}]")
+    }
+}
+
+branch test_bad_arguments() {
+    plant e = test.throws(() => {
+        figlet.render("x", layout: "squash")
+    })
+    assert(e is ValueError, e.message)
+    plant w = test.throws(() => {
+        figlet.render("x", width: -1)
+    })
+    assert(w is ValueError)
+}
+
+branch test_parse_font_basics() {
+    plant f = figlet.parse_font(_flf(2, "-1 1", _no_glyphs()), name: "twice")
+    assert(f.name == "twice" and f.height == 2 and f.hardblank == "$")
+    assert(f.layout == "full", f.layout)
+    assert(len(f.glyphs) == 95)
+    assert(f.glyphs["A"] == ["AA", "AA"], "{f.glyphs["A"]}")
+    assert(f.render("AB") == "AABB\nAABB")
+}
+
+branch test_parse_font_old_layout() {
+    assert(figlet.parse_font(_flf(1, "-1 1", _no_glyphs())).layout == "full")
+    assert(figlet.parse_font(_flf(1, "0 1", _no_glyphs())).layout == "fit")
+    plant smush = figlet.parse_font(_flf(1, "15 1", _no_glyphs()))
+    assert(smush.layout == "smush" and smush.rules == 15)
+}
+
+branch test_parse_font_full_layout_wins() {
+    assert(_font(0, _no_glyphs()).layout == "full")
+    assert(_font(64, _no_glyphs()).layout == "fit")
+    plant f = _font(128 + 5, _no_glyphs())
+    assert(f.layout == "smush" and f.rules == 5, "{f.layout} {f.rules}")
+}
+
+branch test_parse_font_windows_line_ends_and_endmarks() {
+    plant text = _flf(1, "-1 1", {"A": ["A#"]}).replace("\n", "\r\n").replace("A#@@", "A#$$##")
+    plant f = figlet.parse_font(text)
+    # the endmark is the last character, however many times it is repeated
+    assert(f.glyphs["A"] == ["A#$$"], "{f.glyphs["A"]}")
+}
+
+branch test_parse_font_german_and_tagged_characters() {
+    plant extra_lines: list[str] = []
+    extra_lines.push("0x263A  WHITE SMILING FACE")
+    extra_lines.push(":)@@")
+    extra_lines.push("0101  octal A")
+    extra_lines.push("oc@@")
+    extra_lines.push("-2  negative codes are not characters")
+    extra_lines.push("no@@")
+    plant f = figlet.parse_font(_flf(1, "-1 1", _no_glyphs(), extra: _german() + extra_lines.join("\n") + "\n"))
+    assert(f.glyphs["Ä"] == ["ÄÄ"])
+    assert(f.glyphs["ß"] == ["ßß"])
+    assert(f.glyphs["☺"] == [":)"], "{f.glyphs.get("☺")}")
+    assert(f.glyphs["A"] == ["oc"], "octal 0101 is A")
+    assert(len(f.glyphs) == 95 + 7 + 1)
+    assert(f.render("Ä☺") == "ÄÄ:)")
+}
+
+branch test_parse_font_errors() {
+    plant cases = [
+        "",
+        "not a font",
+        "flf2a$ 1 1",
+        "flf2a$ x 1 8 0 0",
+        "flf2a$ 0 1 8 0 0",
+        "flf2a$ 2 1 8 0 0\nAA@\nAA@@",
+        _flf(1, "-1 1", _no_glyphs(), extra: _german() + "0xZZ bad code\nzz@@\n"),
+        _flf(1, "-1 1", _no_glyphs(), extra: _german() + "0x41 a tag at the end, without its glyph\n"),
+    ]
+    for i, text in cases.enumerate() {
+        plant e = test.throws(() => {
+            figlet.parse_font(text)
+        })
+        assert(e is ValueError, "case {i}: {type_of(e)}")
+    }
+}
+
+branch test_fit_moves_glyphs_until_they_touch() {
+    plant f = _font(64, {"a": ["a "], "b": [" b"]})
+    assert(f.render("ab") == "ab", "[{f.render("ab")}]")
+    # the first glyph's blank columns at the left go, as in figlet
+    plant g = _font(64, {"a": ["  a"]})
+    assert(g.render("a") == "a")
+    assert(g.render("a", layout: "full") == "  a")
+}
+
+branch test_smush_rule_equal() {
+    plant glyphs: map[str, list[str]] = {"a": ["a|"], "b": ["|b"]}
+    assert(_font(128 + 1, glyphs).render("ab") == "a|b")
+    # without the rule they only touch
+    assert(_font(128 + 2, glyphs).render("ab") == "a||b")
+}
+
+branch test_smush_rule_underscore() {
+    plant f = _font(128 + 2, {"a": ["a_"], "b": ["|b"], "c": ["c_"], "d": ["(d"]})
+    assert(f.render("ab") == "a|b")
+    assert(f.render("cd") == "c(d")
+}
+
+branch test_smush_rule_hierarchy() {
+    plant f = _font(128 + 4, {"a": ["a/"], "b": ["|b"], "c": ["c("], "d": ["[d"]})
+    assert(f.render("ab") == "a/b", f.render("ab"))
+    assert(f.render("cd") == "c(d", f.render("cd"))
+}
+
+branch test_smush_rule_opposite_pair() {
+    plant f = _font(128 + 8, {"a": ["a["], "b": ["]b"], "c": ["c)"], "d": ["(d"]})
+    assert(f.render("ab") == "a|b")
+    assert(f.render("cd") == "c|d")
+}
+
+branch test_smush_rule_big_x() {
+    plant f = _font(128 + 16, {"a": ["a/"], "b": ["\\b"], "c": ["c\\"], "d": ["/d"], "e": ["e>"], "f": ["<f"]})
+    assert(f.render("ab") == "a|b")
+    assert(f.render("cd") == "cYd")
+    assert(f.render("ef") == "eXf")
+}
+
+branch test_smush_rule_hardblank() {
+    plant glyphs: map[str, list[str]] = {"a": ["a$"], "b": ["$b"]}
+    assert(_font(128 + 32, glyphs).render("ab") == "a b")
+    assert(_font(128 + 1, glyphs).render("ab") == "a  b")
+}
+
+branch test_universal_smushing() {
+    plant f = _font(128, {"a": ["a#"], "b": ["%b"], "c": ["c$"]})
+    assert(f.render("ab") == "a%b", f.render("ab"))
+    assert(f.render("cb") == "c%b", f.render("cb"))
+}
+
+branch test_narrow_glyphs_do_not_smush() {
+    plant f = _font(128, {"i": ["i"], "j": ["j"]})
+    assert(f.render("ij") == "ij")
+}
+
+branch test_layout_override() {
+    plant f = _font(128 + 1, {"a": ["a|"], "b": ["|b"]})
+    assert(f.render("ab", layout: "full") == "a||b")
+    assert(f.render("ab", layout: "fit") == "a||b")
+    assert(f.render("ab", layout: "smush") == "a|b")
+}

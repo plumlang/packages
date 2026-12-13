@@ -1,0 +1,98 @@
+seed test
+seed hex
+seed ./base58
+
+branch test_known_vectors() {
+    plant cases: map[str, str] = {"Hello World!": "2NEpo7TZRRrLZSi2U", "The quick brown fox jumps over the lazy dog.": "USm3fpXnKG5EUBx2ndxBDMPVciP5hGey2Jh4NDv6gmeo1LkMeiKrLJUUBk6Z", "": ""}
+    for data, want in cases {
+        plant got = base58.encode(data)
+        assert(got == want, "encode({data}) is {got}, want {want}")
+        assert(base58.decode(want) == data, "decode({want})")
+    }
+}
+
+branch test_leading_zero_bytes() {
+    assert(base58.encode(hex.decode("0000287fb4cd")) == "11233QC4")
+    assert(hex.encode(base58.decode("11233QC4")) == "0000287fb4cd")
+    assert(base58.encode(hex.decode("00")) == "1")
+    assert(base58.encode(hex.decode("000000")) == "111")
+    assert(hex.encode(base58.decode("111")) == "000000")
+    assert(base58.encode(hex.decode("00ff00")) == "1LQX")
+}
+
+branch test_binary_round_trip() {
+    plant digits = "0123456789abcdef".chars()
+    plant h = ""
+    for i in 0..256 {
+        h += digits[(255 - i) // 16] + digits[(255 - i) % 16]
+    }
+    assert(hex.encode(base58.decode(base58.encode(hex.decode(h)))) == h)
+    plant ff = "ff".repeat(32)
+    assert(base58.encode(hex.decode(ff)) == "JEKNVnkbo3jma5nREBBJCDoXFVeKkD56V3xKrvRmWxFG")
+}
+
+branch test_bitcoin_address() {
+    # The Bitcoin wiki's example: version 0 and a RIPEMD-160 hash.
+    plant payload = hex.decode("00010966776006953d5567439e5e39f86a0d273bee")
+    plant address = base58.encode_check(payload)
+    assert(address == "16UwLL9Risc3QfPqBUvKofHmBQ7wMtjvM", address)
+    assert(hex.encode(base58.decode_check(address)) == "00010966776006953d5567439e5e39f86a0d273bee")
+    assert(base58.is_valid_check(address))
+}
+
+branch test_checksum() {
+    assert(hex.encode(base58.checksum("")) == "5df6e0e2")
+    assert(base58.encode_check("") == "3QJmnh")
+    assert(base58.decode_check("3QJmnh") == "")
+}
+
+branch test_bad_checksum() {
+    # One character changed.
+    plant e = test.throws(() => {
+        base58.decode_check("16UwLL9Risc3QfPqBUvKofHmBQ7wMtjvN")
+    })
+    assert(e is ValueError)
+    assert(e.message.contains("checksum"), e.message)
+    assert(not base58.is_valid_check("16UwLL9Risc3QfPqBUvKofHmBQ7wMtjvN"))
+    plant short = test.throws(() => {
+        base58.decode_check("2g")
+    })
+    assert(short.message.contains("too short"), short.message)
+}
+
+branch test_bad_symbol() {
+    for text in ["0", "O", "I", "l", "2NEpo7 TZ", "+"] {
+        assert(not base58.is_valid(text), text)
+    }
+    plant e = test.throws(() => {
+        base58.decode("2NE0po")
+    })
+    assert(e is ValueError)
+    assert(e.message.contains("'0' at position 4"), e.message)
+    assert(not base58.is_valid_check("0OIl"))
+}
+
+branch test_other_alphabets() {
+    assert(base58.encode("Hello World!", "flickr") == "2nePN7syqqRkyrH2t")
+    assert(base58.decode("2nePN7syqqRkyrH2t", "flickr") == "Hello World!")
+    assert(base58.encode("Hello World!", "ripple") == "p4NFofTZRRiLZS5p7")
+    assert(base58.decode("p4NFofTZRRiLZS5p7", "ripple") == "Hello World!")
+    assert(base58.encode(hex.decode("0001"), "ripple") == "rp")
+    plant custom = base58.BITCOIN
+    assert(base58.encode("Hello World!", custom) == "2NEpo7TZRRrLZSi2U")
+    assert(base58.decode_check(base58.encode_check("x", "ripple"), "ripple") == "x")
+}
+
+branch test_bad_alphabet() {
+    for alphabet in ["", "abc", "monero", "1".repeat(58)] {
+        plant e = test.throws(() => {
+            base58.encode("x", alphabet)
+        })
+        assert(e is ValueError, alphabet)
+        assert(e.message.contains("58 different characters"), e.message)
+    }
+}
+
+branch test_utf8_text() {
+    assert(base58.decode(base58.encode("plum 🍑 é")) == "plum 🍑 é")
+}

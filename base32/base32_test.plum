@@ -1,0 +1,171 @@
+seed test
+seed hex
+seed ./base32
+
+# RFC 4648 section 10.
+root VECTORS: map[str, str] = {"": "", "f": "MY======", "fo": "MZXQ====", "foo": "MZXW6===", "foob": "MZXW6YQ=", "fooba": "MZXW6YTB", "foobar": "MZXW6YTBOI======"}
+root HEX_VECTORS: map[str, str] = {"": "", "f": "CO======", "fo": "CPNG====", "foo": "CPNMU===", "foob": "CPNMUOG=", "fooba": "CPNMUOJ1", "foobar": "CPNMUOJ1E8======"}
+
+branch test_rfc4648_vectors() {
+    for data, want in VECTORS {
+        plant got = base32.encode(data)
+        assert(got == want, "encode({data}) is {got}, want {want}")
+        assert(base32.decode(want) == data, "decode({want})")
+    }
+}
+
+branch test_rfc4648_hex_vectors() {
+    for data, want in HEX_VECTORS {
+        plant got = base32.encode_hex(data)
+        assert(got == want, "encode_hex({data}) is {got}, want {want}")
+        assert(base32.decode_hex(want) == data, "decode_hex({want})")
+    }
+}
+
+branch test_without_padding() {
+    assert(base32.encode("foobar", padding: bad) == "MZXW6YTBOI")
+    assert(base32.decode("MZXW6YTBOI") == "foobar")
+    assert(base32.decode("MY") == "f")
+    assert(base32.encode_hex("f", padding: bad) == "CO")
+}
+
+branch test_lowercase_is_read() {
+    assert(base32.decode("mzxw6ytboi======") == "foobar")
+}
+
+branch test_binary_bytes_round_trip() {
+    plant data = hex.decode("00ff10807f0001fffe")
+    plant text = base32.encode(data)
+    assert(text == "AD7RBAD7AAA777Q=", text)
+    assert(hex.encode(base32.decode(text)) == "00ff10807f0001fffe")
+    plant digits = "0123456789abcdef".chars()
+    plant h = ""
+    for i in 0..256 {
+        h += digits[i // 16] + digits[i % 16]
+    }
+    plant everything = hex.decode(h)
+    assert(hex.encode(base32.decode(base32.encode(everything))) == h)
+    assert(hex.encode(base32.decode_hex(base32.encode_hex(everything))) == h)
+    assert(hex.encode(base32.decode_crockford(base32.encode_crockford(everything))) == h)
+}
+
+branch test_utf8_text() {
+    assert(base32.decode(base32.encode("héllo wörld 🍑")) == "héllo wörld 🍑")
+}
+
+branch test_bad_symbol_has_position() {
+    plant e = test.throws(() => {
+        base32.decode("MZX1")
+    })
+    assert(e is ValueError)
+    assert(e.message.contains("'1' at position 4"), e.message)
+    plant h = test.throws(() => {
+        base32.decode_hex("CPNW")
+    })
+    assert(h.message.contains("'W' at position 4"), h.message)
+}
+
+branch test_bad_lengths() {
+    for text in ["M", "MZX", "MZXW6Y", "MZXW6YTBO"] {
+        plant e = test.throws(() => {
+            base32.decode(text)
+        })
+        assert(e is ValueError, text)
+        assert(e.message.contains("symbols can't be Base32"), e.message)
+    }
+}
+
+branch test_bad_padding() {
+    for text in ["MY=", "MY=====", "MZXQ=====", "MZXW6YQ==", "MZXW6YTB========", "M=======", "=", "========"] {
+        assert(not base32.is_valid(text), "{text} should be refused")
+    }
+    plant e = test.throws(() => {
+        base32.decode("MZXW6Y==")
+    })
+    assert(e.message.contains("wrong padding"), e.message)
+}
+
+branch test_trailing_bits_refused() {
+    # "MZ" sets bits past the single byte that "MY" holds.
+    assert(not base32.is_valid("MZ"))
+    plant e = test.throws(() => {
+        base32.decode("MZ======")
+    })
+    assert(e.message.contains("bits set past the end"), e.message)
+}
+
+branch test_is_valid() {
+    assert(base32.is_valid(""))
+    assert(base32.is_valid("MZXW6YTBOI======"))
+    assert(not base32.is_valid("MZXW6YTBOI=====!"))
+    assert(not base32.is_valid("MZXW 6YTB"))
+}
+
+branch test_crockford_bytes() {
+    assert(base32.encode_crockford("foobar") == "CSQPYRK1E8", base32.encode_crockford("foobar"))
+    assert(base32.decode_crockford("CSQPYRK1E8") == "foobar")
+    assert(base32.decode_crockford("csqp-yrk1-e8") == "foobar")
+    # I and L read as 1, O as 0.
+    assert(base32.decode_crockford("CSQPYRKIE8") == "foobar")
+    assert(base32.decode_crockford("CSQPYRKLE8") == "foobar")
+    assert(base32.encode_crockford(hex.decode("00")) == "00")
+    assert(hex.encode(base32.decode_crockford("OO")) == "00")
+}
+
+branch test_crockford_refuses_u() {
+    plant e = test.throws(() => {
+        base32.decode_crockford("CSQU")
+    })
+    assert(e.message.contains("'U' at position 4"), e.message)
+}
+
+branch test_crockford_int() {
+    assert(base32.encode_crockford_int(0) == "0")
+    assert(base32.encode_crockford_int(31) == "Z")
+    assert(base32.encode_crockford_int(32) == "10")
+    assert(base32.encode_crockford_int(1234) == "16J")
+    assert(base32.decode_crockford_int("16J") == 1234)
+    assert(base32.decode_crockford_int("16-j") == 1234)
+    assert(base32.decode_crockford_int("Z") == 31)
+    plant big = 9223372036854775807
+    assert(base32.decode_crockford_int(base32.encode_crockford_int(big)) == big)
+    assert(base32.encode_crockford_int(big) == "7ZZZZZZZZZZZZ")
+}
+
+branch test_crockford_int_checksum() {
+    # 1234 % 37 is 13, the symbol D.
+    assert(base32.encode_crockford_int(1234, checksum: good) == "16JD")
+    assert(base32.decode_crockford_int("16JD", checksum: good) == 1234)
+    # 32 % 37 is 32, the first extra check symbol.
+    assert(base32.encode_crockford_int(32, checksum: good) == "10*")
+    assert(base32.decode_crockford_int("10*", checksum: good) == 32)
+    assert(base32.encode_crockford_int(36, checksum: good) == "14U")
+    assert(base32.decode_crockford_int("14u", checksum: good) == 36)
+    plant e = test.throws(() => {
+        base32.decode_crockford_int("16JE", checksum: good)
+    })
+    assert(e.message.contains("check symbol doesn't match"), e.message)
+}
+
+branch test_crockford_int_errors() {
+    plant neg = test.throws(() => {
+        base32.encode_crockford_int(-1)
+    })
+    assert(neg is ValueError)
+    plant empty = test.throws(() => {
+        base32.decode_crockford_int("")
+    })
+    assert(empty is ValueError)
+    plant hyphens = test.throws(() => {
+        base32.decode_crockford_int("--")
+    })
+    assert(hyphens is ValueError)
+    plant over = test.throws(() => {
+        base32.decode_crockford_int("ZZZZZZZZZZZZZZ")
+    })
+    assert(over is OverflowError, type_of(over))
+    plant star = test.throws(() => {
+        base32.decode_crockford_int("1*")
+    })
+    assert(star is ValueError)
+}
