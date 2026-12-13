@@ -33,6 +33,8 @@ plum add slugify
 | [lorem](lorem/) | Lorem ipsum placeholder text: words, sentences, paragraphs, titles and text of a given length, the same for the same variant on every run and machine. |
 | [lru-cache](lru-cache/) | A bounded least-recently-used cache from str keys to Json values, with constant-time operations and hit, miss and eviction counts. |
 | [matrix](matrix/) | Dense float matrices and vectors: arithmetic, transpose, determinant, inverse, rank, powers and solving linear systems with partial pivoting. |
+| [progress](progress/) | Progress bars and spinners for terminals, with rate and time left; plain milestone lines when the output isn't a terminal. |
+| [prompt](prompt/) | Ask questions on the terminal: text with defaults and validation, yes/no, a choice from a list, several choices, numbers in a range; asks again on a bad answer. |
 | [rate-limit](rate-limit/) | Token-bucket rate limiting per key (client address, API key, user), with `net.http` middleware that answers 429 with `Retry-After` and `RateLimit` headers. |
 | [roman](roman/) | Roman numerals: encode and decode 1 to 3999, with validation that says what is wrong. |
 | [router](router/) | Express-style routing for `net.http`: typed, optional and wildcard parameters, groups with their own middleware, 404 and 405 with `Allow`, errors as JSON, and JSON API helpers. |

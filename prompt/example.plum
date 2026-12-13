@@ -1,0 +1,16 @@
+## A demo of the prompt package: `plum run .` and answer the questions
+## (or `printf 'Ada\ny\n2\n3\n' | plum run .`).
+seed ./prompt
+
+try {
+    plant name = prompt.ask("Your name", default: "Ada", validate: prompt.min_length(2))
+    if prompt.confirm("Plant a tree, {name}?", default: good) {
+        plant tree_kind = prompt.choice("Which tree?", ["plum", "damson", "greengage"], default: 0)
+        plant count = prompt.integer("How many?", min: 1, max: 10)
+        drop("{name} plants {count} {tree_kind} tree{if count == 1 { "" } else { "s" }}.")
+    } else {
+        drop("Maybe next spring.")
+    }
+} catch e: prompt.PromptError {
+    drop("Goodbye.")
+}

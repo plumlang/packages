@@ -1,0 +1,201 @@
+seed test
+seed ./prompt
+
+# Answers to give, and what the prompter wrote.
+tree Script {
+    answers: list[str]
+    next: int = 0
+    written: list[str] = []
+
+    branch read() -> str? {
+        if self.next >= len(self.answers) {
+            return none
+        }
+        self.next += 1
+        return self.answers[self.next - 1]
+    }
+
+    branch screen() -> str => self.written.join("")
+}
+
+branch scripted(s: Script) -> prompt.Prompter {
+    plant p = prompt.Prompter()
+    p.input = () => s.read()
+    p.output = (text) => {
+        s.written.push(text)
+    }
+    return p
+}
+
+branch test_ask_plain_and_default() {
+    plant s = Script(["Ada", "", "  "])
+    plant p = scripted(s)
+    assert(p.ask("Name") == "Ada", "plain")
+    assert(p.ask("Name", default: "Bo") == "Bo", "empty takes the default")
+    assert(p.ask("Name", default: "Cy") == "Cy", "spaces take the default")
+    assert(s.screen() == "Name: Name [Bo]: Name [Cy]: ", s.screen())
+}
+
+branch test_ask_keeps_inner_spaces() {
+    plant s = Script(["  two words  \r"])
+    assert(scripted(s).ask("Say") == "  two words", "only the end is trimmed")
+}
+
+branch test_ask_validates_and_retries() {
+    plant s = Script(["", "ab", "abcd"])
+    plant p = scripted(s)
+    plant answer = p.ask("Password-ish", validate: prompt.all_of([prompt.not_empty, prompt.min_length(3)]))
+    assert(answer == "abcd", answer)
+    assert(s.screen().contains("  ✘ Please give an answer.\n"), s.screen())
+    assert(s.screen().contains("  ✘ Please use at least 3 characters.\n"), s.screen())
+}
+
+branch test_validators() {
+    assert(prompt.ok("") == "", "ok")
+    assert(prompt.not_empty(" ") != "" and prompt.not_empty("x") == "", "not_empty")
+    assert(prompt.max_length(2)("abc") == "Please use at most 2 characters.", "max_length")
+    assert(prompt.one_of(["a", "b"])("c") == "Please answer one of: a, b.", "one_of")
+    assert(prompt.one_of(["a", "b"])("b") == "", "one_of ok")
+    assert(prompt.all_of([])("x") == "", "all_of nothing")
+}
+
+branch test_end_of_input() {
+    plant s = Script([])
+    plant e = test.throws(() => {
+        scripted(s).ask("Name")
+    })
+    assert(e is prompt.PromptError and e.message.contains("input ended"), e.message)
+    assert(s.screen() == "Name: \n", "ends the line: {s.screen()}")
+}
+
+branch test_attempts_limit() {
+    plant s = Script(["x", "q", "z", "never read"])
+    plant p = scripted(s)
+    p.attempts = 3
+    plant e = test.throws(() => {
+        p.confirm("Sure?")
+    })
+    assert(e is prompt.PromptError and e.message.contains("after 3 tries"), e.message)
+    assert(s.next == 3, "stopped after three")
+}
+
+branch test_confirm() {
+    plant s = Script(["y", "YES", "n", "No", "", "", "maybe", "y"])
+    plant p = scripted(s)
+    assert(p.confirm("A?"), "y")
+    assert(p.confirm("A?"), "YES")
+    assert(not p.confirm("A?"), "n")
+    assert(not p.confirm("A?"), "No")
+    assert(p.confirm("A?", default: good), "default yes")
+    assert(not p.confirm("A?", default: bad), "default no")
+    assert(p.confirm("A?"), "after a bad answer")
+    plant out = s.screen()
+    assert(out.contains("A? [Y/n] ") and out.contains("A? [y/N] ") and out.contains("A? [y/n] "), out)
+    assert(out.contains("  ✘ Please answer yes or no.\n"), out)
+}
+
+branch test_confirm_without_default_needs_an_answer() {
+    plant s = Script(["", "n"])
+    assert(not scripted(s).confirm("Go?"), "asked again")
+    assert(s.screen().contains("✘ Please answer yes or no."), s.screen())
+}
+
+branch test_choice_by_number_text_and_prefix() {
+    plant options = ["plum", "damson", "greengage"]
+    plant s = Script(["2", "GREENGAGE", "pl", ""])
+    plant p = scripted(s)
+    assert(p.choice("Which?", options) == "damson", "number")
+    assert(p.choice_index("Which?", options) == 2, "text in any case")
+    assert(p.choice("Which?", options) == "plum", "prefix")
+    assert(p.choice("Which?", options, default: 1) == "damson", "default")
+    plant out = s.screen()
+    assert(out.contains("Which?\n  1) plum\n  2) damson\n  3) greengage\nChoose 1-3: "), out)
+    assert(out.contains(" *2) damson\n") and out.contains("Choose 1-3 [2]: "), "default marked: {out}")
+}
+
+branch test_choice_errors() {
+    plant options = ["apple", "apricot", "banana"]
+    plant s = Script(["", "0", "4", "ap", "x", "apr"])
+    plant p = scripted(s)
+    assert(p.choice("Fruit?", options) == "apricot", "after bad answers")
+    plant out = s.screen()
+    assert(out.contains("✘ Please choose one."), out)
+    assert(out.contains("✘ Please choose a number from 1 to 3."), out)
+    assert(out.contains("✘ 'ap' could be more than one; please type more."), out)
+}
+
+branch test_choice_bad_declarations() {
+    plant p = scripted(Script(["1"]))
+    plant e = test.throws(() => {
+        p.choice("?", [])
+    })
+    assert(e is ValueError, "no options")
+    plant e2 = test.throws(() => {
+        p.choice("?", ["a"], default: 1)
+    })
+    assert(e2 is ValueError and e2.message.contains("default 1"), e2.message)
+}
+
+branch test_wide_numbering_lines_up() {
+    plant options: list[str] = []
+    for i in 0..10 {
+        options.push("o{i}")
+    }
+    plant s = Script(["10"])
+    assert(scripted(s).choice("?", options) == "o9", "10th")
+    assert(s.screen().contains("   1) o0\n") and s.screen().contains("  10) o9\n"), s.screen())
+}
+
+branch test_choices() {
+    plant options = ["red", "green", "blue"]
+    plant s = Script(["3, 1", "green blue green", "all", "", "", "purple", "", "2"])
+    plant p = scripted(s)
+    assert(p.choices_index("Colours?", options) == [0, 2], "numbers, in option order")
+    assert(p.choices("Colours?", options) == ["green", "blue"], "names, no repeats")
+    assert(p.choices_index("Colours?", options) == [0, 1, 2], "all")
+    assert(len(p.choices_index("Colours?", options)) == 0, "nothing")
+    assert(p.choices_index("Colours?", options, defaults: [2, 0]) == [0, 2], "defaults")
+    assert(p.choices("Colours?", options, required: good) == ["green"], "required asks again")
+    plant out = s.screen()
+    assert(out.contains("✘ 'purple' isn't one of the choices."), out)
+    assert(out.contains("✘ Please choose at least one."), out)
+}
+
+branch test_integer() {
+    plant s = Script(["abc", "1.5", "0", "2001", "1_000", "", "7"])
+    plant p = scripted(s)
+    assert(p.integer("Count", min: 1, max: 2000) == 1000, "after bad answers")
+    assert(p.integer("Count", default: 3) == 3, "default")
+    assert(p.integer("Count", max: 9) == 7, "max only")
+    plant out = s.screen()
+    assert(out.contains("Count (1-2000): "), out)
+    assert(out.contains("Count [3]: ") and out.contains("Count (at most 9): "), out)
+    assert(out.contains("✘ Please give a whole number."), out)
+    assert(out.contains("✘ Please give a number of at least 1."), out)
+    assert(out.contains("✘ Please give a number of at most 2000."), out)
+}
+
+branch test_integer_without_default_needs_an_answer() {
+    plant s = Script(["", "-4"])
+    assert(scripted(s).integer("N", min: -5) == -4, "negative")
+    assert(s.screen().contains("N (at least -5): "), s.screen())
+}
+
+branch test_number() {
+    plant s = Script(["x", "-1", "2.5", "", "1e3"])
+    plant p = scripted(s)
+    assert(p.number("Ratio", min: 0.0, max: 10.0) == 2.5, "range")
+    assert(p.number("Ratio", default: 0.5) == 0.5, "default")
+    assert(p.number("Big") == 1000.0, "exponent")
+    plant out = s.screen()
+    assert(out.contains("Ratio (0.0-10.0): "), out)
+    assert(out.contains("✘ Please give a number.") and out.contains("at least 0.0"), out)
+}
+
+branch test_error_mark() {
+    plant s = Script(["", "x"])
+    plant p = scripted(s)
+    p.error_mark = "! "
+    p.ask("Q", validate: prompt.not_empty)
+    assert(s.screen().contains("! Please give an answer.\n"), s.screen())
+}

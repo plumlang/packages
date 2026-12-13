@@ -1,0 +1,227 @@
+seed test
+seed time
+seed ./progress
+
+root E = "\u{1b}"
+
+# What a bar or spinner wrote, and a clock the test moves by hand.
+tree Capture {
+    text: list[str] = []
+    now: float = 100.0
+
+    branch all() -> str => self.text.join("")
+}
+
+branch fake_bar(c: Capture, total: int, tty: bool) -> progress.Bar {
+    plant b = progress.Bar(total, "work", 10)
+    b.tty = tty
+    b.out = (s) => {
+        c.text.push(s)
+    }
+    b.clock = () => c.now
+    return b
+}
+
+branch fake_spinner(c: Capture, tty: bool) -> progress.Spinner {
+    plant s = progress.Spinner("loading", progress.LINE)
+    s.tty = tty
+    s.out = (t) => {
+        c.text.push(t)
+    }
+    return s
+}
+
+branch test_render_bar() {
+    assert(progress.render_bar(0, 10, 10) == "░".repeat(10), "empty")
+    assert(progress.render_bar(5, 10, 10) == "█████░░░░░", progress.render_bar(5, 10, 10))
+    assert(progress.render_bar(10, 10, 4) == "████", "full")
+    assert(progress.render_bar(1, 3, 10) == "███░░░░░░░", "rounds down")
+    assert(progress.render_bar(50, 10, 4) == "████", "over is clamped")
+    assert(progress.render_bar(-5, 10, 4) == "░░░░", "under is clamped")
+    assert(progress.render_bar(3, 0, 4) == "░░░░", "no total")
+    assert(progress.render_bar(1, 2, 0) == "░", "width at least 1")
+}
+
+branch test_ascii_style() {
+    plant s = progress.ascii()
+    assert(progress.render_bar(5, 10, 10, s) == "[=====>    ]", progress.render_bar(5, 10, 10, s))
+    assert(progress.render_bar(0, 10, 4, s) == "[    ]", "no head at 0")
+    assert(progress.render_bar(10, 10, 4, s) == "[====]", "no head when full")
+    assert(progress.render_bar(1, 2, 2, progress.blocks()) == "█░", "blocks")
+}
+
+branch test_format_duration() {
+    assert(progress.format_duration(0.42) == "0.4s", progress.format_duration(0.42))
+    assert(progress.format_duration(42.9) == "42s", progress.format_duration(42.9))
+    assert(progress.format_duration(185) == "3m05s", progress.format_duration(185))
+    assert(progress.format_duration(7260) == "2h01m", progress.format_duration(7260))
+    assert(progress.format_duration(-1) == "?", "negative")
+}
+
+branch test_format_rate() {
+    assert(progress.format_rate(12.54) == "12.5/s", progress.format_rate(12.54))
+    assert(progress.format_rate(3200) == "3.2k/s", progress.format_rate(3200))
+    assert(progress.format_rate(2_500_000) == "2.5M/s", progress.format_rate(2_500_000))
+}
+
+branch test_bar_render_and_stats() {
+    plant c = Capture()
+    plant b = fake_bar(c, 100, good)
+    b.tick()
+    c.now += 1.0
+    b.set(40)
+    assert(b.fraction() == 0.4, "fraction")
+    assert(b.rate() == 40.0, "rate {b.rate()}")
+    assert(b.eta() == 1.5, "eta {b.eta()}")
+    assert(b.render() == "work ████░░░░░░  40% 40/100 40.0/s ETA 1.5s", b.render())
+    b.show_rate = bad
+    b.show_eta = bad
+    assert(b.render() == "work ████░░░░░░  40% 40/100", b.render())
+}
+
+branch test_tty_redraws_in_place_and_throttles() {
+    plant c = Capture()
+    plant b = fake_bar(c, 10, good)
+    b.show_rate = bad
+    b.show_eta = bad
+    b.tick()
+    b.tick()  # same instant: skipped
+    c.now += 1.0
+    b.tick()
+    assert(len(c.text) == 2, "{c.text}")
+    assert(c.text[0] == "\rwork █░░░░░░░░░  10% 1/10{E}[K", c.text[0])
+    assert(c.text[1].starts_with("\rwork ███░"), c.text[1])
+    b.finish("done")
+    assert(c.text[2] == "\rwork ███░░░░░░░  30% 3/10 done{E}[K\n", c.text[2])
+    b.tick()
+    b.finish()
+    assert(len(c.text) == 3, "nothing after finish")
+}
+
+branch test_plain_prints_milestones() {
+    plant c = Capture()
+    plant b = fake_bar(c, 100, bad)
+    b.show_rate = bad
+    b.show_eta = bad
+    for i in 0..100 {
+        b.tick()
+    }
+    b.finish()
+    plant lines = c.all().lines()
+    assert(len(lines) == 11, "10 milestones and the end: {lines}")
+    assert(lines[0] == "work ░░░░░░░░░░   1% 1/100", lines[0])
+    assert(lines[1] == "work █░░░░░░░░░  10% 10/100", lines[1])
+    assert(lines[10] == "work ██████████ 100% 100/100", lines[10])
+    assert(not c.all().contains("\r") and not c.all().contains(E), "no control codes")
+}
+
+branch test_unknown_total_counts() {
+    plant c = Capture()
+    plant b = fake_bar(c, 0, bad)
+    b.show_eta = bad
+    for i in 0..150 {
+        b.tick()
+    }
+    c.now += 2.0
+    b.finish()
+    plant lines = c.all().lines()
+    assert(lines == ["work 1", "work 10", "work 100", "work 150 75.0/s"], "{lines}")
+    assert(b.eta() == none and b.fraction() == 0.0, "no eta, no fraction")
+}
+
+branch test_finish_shows_time_taken() {
+    plant c = Capture()
+    plant b = fake_bar(c, 4, bad)
+    b.show_rate = bad
+    b.set(4)
+    c.now += 65
+    b.finish()
+    assert(c.all().ends_with("work ██████████ 100% 4/4 in 1m05s\n"), c.all())
+}
+
+branch test_label_changes() {
+    plant c = Capture()
+    plant b = fake_bar(c, 2, good)
+    b.show_rate = bad
+    b.show_eta = bad
+    b.set_label("step one")
+    assert(c.text[0].starts_with("\rstep one "), c.text[0])
+}
+
+branch test_finish_without_ticks() {
+    plant c = Capture()
+    plant b = fake_bar(c, 3, bad)
+    b.show_rate = bad
+    b.finish("skipped")
+    assert(c.all() == "work ░░░░░░░░░░   0% 0/3 in 0.0s skipped\n", c.all())
+}
+
+branch test_spinner_tty() {
+    plant c = Capture()
+    plant s = fake_spinner(c, good)
+    s.tick()
+    s.tick()
+    s.tick("almost")
+    assert(c.text[0] == "\r- loading{E}[K", c.text[0])
+    assert(c.text[1] == "\r\\ loading{E}[K", c.text[1])
+    assert(c.text[2] == "\r| almost{E}[K", c.text[2])
+    s.finish()
+    assert(c.text[3] == "\r✔ almost{E}[K\n", c.text[3])
+    s.tick()
+    assert(len(c.text) == 4, "nothing after finish")
+}
+
+branch test_spinner_plain() {
+    plant c = Capture()
+    plant s = fake_spinner(c, bad)
+    s.tick()
+    s.tick()
+    s.tick("step two")
+    s.fail("broke")
+    assert(c.all() == "loading...\nstep two...\n✘ broke\n", c.all())
+}
+
+branch test_spinner_frames_wrap_and_stop() {
+    plant c = Capture()
+    plant s = fake_spinner(c, good)
+    for i in 0..5 {
+        s.tick()
+    }
+    assert(c.text[4] == "\r- loading{E}[K", "wraps around: {c.text[4]}")
+    s.stop()
+    assert(c.text[5] == "\r{E}[K", "erased")
+    s.finish("late")
+    assert(len(c.text) == 6, "stopped")
+    plant empty = progress.Spinner("x", [])
+    assert(empty.render() == " x", "no frames")
+}
+
+branch test_spinner_runs_by_itself() {
+    plant c = Capture()
+    plant s = fake_spinner(c, good)
+    s.interval = 0.01
+    s.start()
+    time.sleep(0.1)
+    s.finish("ok")
+    plant frames = len(c.text)
+    assert(frames >= 3, "it animated while we waited: {frames}")
+    time.sleep(0.05)
+    assert(len(c.text) == frames, "it stopped")
+}
+
+branch test_frames_by_name() {
+    assert(progress.frames("line") == progress.LINE, "line")
+    assert(progress.frames("dots") == progress.DOTS, "dots")
+    assert(len(progress.frames("ellipsis")) == 6, "ellipsis")
+    plant e = test.throws(() => {
+        progress.frames("nope")
+    })
+    assert(e is ValueError, "unknown")
+}
+
+branch test_set_tty_overrides_detection() {
+    progress.set_tty(bad)
+    assert(not progress.is_tty() and not progress.bar(3).tty and not progress.spinner().tty, "plain")
+    progress.set_tty(good)
+    assert(progress.bar(3).tty, "tty")
+}

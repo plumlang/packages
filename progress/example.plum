@@ -1,0 +1,24 @@
+## A demo of the progress package: `plum run .` (and `plum run . 2>&1 | cat`
+## to see the plain output).
+seed time
+seed ./progress
+
+plant bar = progress.bar(60, label: "Copying", width: 24)
+for i in 0..60 {
+    time.sleep(0.02)
+    bar.tick()
+}
+bar.finish()
+
+plant counter = progress.bar(0, label: "Scanning")
+for i in 0..500 {
+    counter.tick()
+}
+counter.finish("files")
+
+plant s = progress.spinner("Waiting for the network")
+s.start()
+time.sleep(0.6)
+s.tick("Almost there")
+time.sleep(0.4)
+s.finish("Connected")

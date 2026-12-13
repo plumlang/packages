@@ -1,0 +1,11 @@
+[package]
+name = "prompt"
+version = "1.0.0"
+entry = "example.plum"
+lib = "prompt.plum"
+description = "Ask questions on the terminal: text with defaults and validation, yes/no, a choice from a list, several choices, numbers in a range; asks again on a bad answer"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["prompt", "input", "cli", "interactive", "question", "stdin"]
+plum = ">=2.3"
