@@ -1,0 +1,396 @@
+## cookies: HTTP cookies (RFC 6265) for `net.http`.
+##
+## Read the `Cookie` header of a request, write `Set-Cookie` headers with
+## every attribute, read a `Set-Cookie` header back (for clients), and sign
+## values with HMAC-SHA256 so a client can't change them.
+##
+##     seed cookies
+##     plant theme = cookies.get(req, "theme") ?? "light"
+##     cookies.set(res, cookies.Cookie("theme", "dark", max_age: 86400, http_only: good))
+
+seed net.http
+seed hash
+seed hex
+seed base64
+seed time
+seed ./dates
+
+## A cookie, as a server sends it in `Set-Cookie`.
+##
+## Leave an attribute at its default to leave it out: `max_age` and
+## `expires` below 0, `domain` and `path` empty, `same_site` empty.
+tree Cookie {
+    ## The cookie's name: letters, digits and ``!#$%&'*+-.^_`|~``.
+    name: str
+    ## The value: printable ASCII without spaces, `"`, `,`, `;` or `\`.
+    ## Encode anything else first, with `url.encode` or `base64.encode_url`.
+    value: str
+    ## Seconds until it expires (`Max-Age`); 0 deletes it now; below 0 leaves it out.
+    max_age: int = -1
+    ## When it expires (`Expires`), in seconds since 1970-01-01 UTC; below 0 leaves it out.
+    expires: float = -1.0
+    ## The hosts it is sent to (`Domain`), or "" for this host only.
+    domain: str = ""
+    ## The paths it is sent with (`Path`), or "" for the browser's default.
+    path: str = ""
+    ## Sent only over HTTPS (`Secure`).
+    secure: bool = bad
+    ## Hidden from JavaScript (`HttpOnly`).
+    http_only: bool = bad
+    ## `"Strict"`, `"Lax"`, `"None"` or "" (left out).
+    same_site: str = ""
+    ## Kept per top-level site (`Partitioned`, CHIPS); needs `secure`.
+    partitioned: bool = bad
+
+    ## The cookie as the value of a `Set-Cookie` header. Throws a
+    ## `ValueError` if a part isn't allowed (see `check`).
+    branch to_header() -> str {
+        check(self)
+        plant parts = ["{self.name}={self.value}"]
+        if self.expires >= 0.0 {
+            parts.push("Expires={dates.format(self.expires)}")
+        }
+        if self.max_age >= 0 {
+            parts.push("Max-Age={self.max_age}")
+        }
+        if self.domain != "" {
+            parts.push("Domain={self.domain}")
+        }
+        if self.path != "" {
+            parts.push("Path={self.path}")
+        }
+        if self.secure {
+            parts.push("Secure")
+        }
+        if self.http_only {
+            parts.push("HttpOnly")
+        }
+        if self.same_site != "" {
+            parts.push("SameSite={_same_site_name(self.same_site)}")
+        }
+        if self.partitioned {
+            parts.push("Partitioned")
+        }
+        return parts.join("; ")
+    }
+
+    ## Prints as its `Set-Cookie` value.
+    branch to_str() -> str => try self.to_header() ?? "{self.name}=<invalid>"
+}
+
+# ------------------------------------------------------------------
+# Checking
+# ------------------------------------------------------------------
+
+root _TOKEN_EXTRA = "!#$%&'*+-.^_`|~"
+
+## Is `name` a valid cookie name (an HTTP token)?
+branch is_valid_name(name: str) -> bool {
+    if name == "" {
+        return bad
+    }
+    for ch in name.chars() {
+        if not (ch.is_alpha() or ch.is_digit() or _TOKEN_EXTRA.contains(ch)) or ch.byte_len() != 1 {
+            return bad
+        }
+    }
+    return good
+}
+
+## Is `value` a valid cookie value: printable ASCII without spaces, `"`,
+## `,`, `;` or `\`? (A value in double quotes is allowed too.)
+branch is_valid_value(value: str) -> bool {
+    plant inner = value
+    if value.byte_len() >= 2 and value.starts_with("\"") and value.ends_with("\"") {
+        inner = value[1..len(value) - 1]
+    }
+    for ch in inner.chars() {
+        if ch.byte_len() != 1 or ch == "\"" or ch == "," or ch == ";" or ch == "\\" or ch.is_space() {
+            return bad
+        }
+        if ch < " " or ch > "~" {
+            return bad
+        }
+    }
+    return good
+}
+
+branch _same_site_name(value: str) -> str => match value.lower() {
+    "strict" => "Strict"
+    "lax" => "Lax"
+    "none" => "None"
+    else => ""
+}
+
+branch _is_attribute_text(text: str) -> bool {
+    for ch in text.chars() {
+        if ch == ";" or ch < " " or ch == "\u{7f}" {
+            return bad
+        }
+    }
+    return good
+}
+
+## Check a cookie before it is sent; throws a `ValueError` saying what is
+## wrong. Besides the name and value it checks that `SameSite=None` and
+## `Partitioned` come with `Secure`, and the rules of the `__Secure-` and
+## `__Host-` name prefixes.
+branch check(c: Cookie) {
+    if not is_valid_name(c.name) {
+        throw ValueError("cookie name '{c.name}' isn't valid: use letters, digits and !#$%&'*+-.^_`|~")
+    }
+    if not is_valid_value(c.value) {
+        throw ValueError("the value of cookie '{c.name}' isn't valid: encode it first (url.encode or base64.encode_url)")
+    }
+    if not _is_attribute_text(c.domain) or not _is_attribute_text(c.path) {
+        throw ValueError("the domain or path of cookie '{c.name}' has a ';' or a control character")
+    }
+    if c.same_site != "" and _same_site_name(c.same_site) == "" {
+        throw ValueError("same_site of cookie '{c.name}' must be \"Strict\", \"Lax\" or \"None\", not '{c.same_site}'")
+    }
+    if _same_site_name(c.same_site) == "None" and not c.secure {
+        throw ValueError("cookie '{c.name}' has SameSite=None, which browsers accept only with secure: good")
+    }
+    if c.partitioned and not c.secure {
+        throw ValueError("cookie '{c.name}' is partitioned, which needs secure: good")
+    }
+    if c.name.starts_with("__Secure-") and not c.secure {
+        throw ValueError("a cookie named __Secure-... needs secure: good")
+    }
+    if c.name.starts_with("__Host-") {
+        if not c.secure or c.domain != "" or c.path != "/" {
+            throw ValueError("a cookie named __Host-... needs secure: good, path \"/\" and no domain")
+        }
+    }
+}
+
+# ------------------------------------------------------------------
+# Reading cookies on a server
+# ------------------------------------------------------------------
+
+## The cookies in a `Cookie` header (`a=1; b=2`), by name. When a name
+## comes twice, the first one wins (browsers send the most specific path
+## first). Values in double quotes lose their quotes; pairs without `=`
+## are skipped.
+branch parse(header: str) -> map[str, str] {
+    plant out: map[str, str] = {:}
+    for piece in header.split(";") {
+        plant pair = piece.trim()
+        if plant eq = pair.find("=") {
+            plant name = pair[0..eq].trim()
+            plant value = pair[eq + 1..len(pair)].trim()
+            if value.byte_len() >= 2 and value.starts_with("\"") and value.ends_with("\"") {
+                value = value[1..len(value) - 1]
+            }
+            if name != "" and not (name in out) {
+                out[name] = value
+            }
+        }
+    }
+    return out
+}
+
+## The cookies a request carries, by name.
+branch all(req: http.Request) -> map[str, str] => parse(req.header("cookie") ?? "")
+
+## One cookie of a request, or none.
+branch get(req: http.Request, name: str) -> str? => all(req).get(name)
+
+# ------------------------------------------------------------------
+# Setting cookies on a response
+# ------------------------------------------------------------------
+
+## Add a `Set-Cookie` header for `c` to `res`, and return `res`.
+##
+## A response may set several cookies. `net.http` keeps one value per
+## header name, so the second and later cookies are joined to the header
+## with a line break and `set-cookie: `, which writes them as separate
+## header lines. Use `set_cookie_headers(res)` to read them back.
+branch set(res: http.Response, c: Cookie) -> http.Response {
+    plant line = c.to_header()
+    if plant old = res.headers.get("set-cookie") {
+        res.headers["set-cookie"] = old + "\r\nset-cookie: " + line
+    } else {
+        res.headers["set-cookie"] = line
+    }
+    return res
+}
+
+## Tell the browser to delete a cookie: an empty value that has already
+## expired. `path` and `domain` must match the ones the cookie was set with.
+branch clear(res: http.Response, name: str, path: str = "/", domain: str = "") -> http.Response {
+    return set(res, Cookie(name, "", max_age: 0, expires: 0.0, domain: domain, path: path))
+}
+
+## The `Set-Cookie` values `set` has put on a response, one per cookie.
+branch set_cookie_headers(res: http.Response) -> list[str] {
+    plant out: list[str] = []
+    if plant joined = res.headers.get("set-cookie") {
+        for line in joined.split("\r\nset-cookie: ") {
+            out.push(line)
+        }
+    }
+    return out
+}
+
+# ------------------------------------------------------------------
+# Reading Set-Cookie on a client
+# ------------------------------------------------------------------
+
+## A `Set-Cookie` header value back as a `Cookie`, as a client reads it.
+## Unknown attributes are ignored, as browsers do; a missing `name=value`
+## or an empty name is a `ValueError`. An `Expires` date is read into
+## `expires` (seconds since 1970); an unreadable one is left out.
+branch parse_set_cookie(text: str) -> Cookie {
+    plant parts = text.split(";")
+    plant first = parts[0].trim()
+    plant eq = first.find("=")
+    if eq == none {
+        throw ValueError("a Set-Cookie value needs name=value: '{text}'")
+    }
+    plant at = eq ?? 0
+    plant name = first[0..at].trim()
+    if name == "" {
+        throw ValueError("a Set-Cookie value has an empty name: '{text}'")
+    }
+    plant value = first[at + 1..len(first)].trim()
+    if value.byte_len() >= 2 and value.starts_with("\"") and value.ends_with("\"") {
+        value = value[1..len(value) - 1]
+    }
+    plant c = Cookie(name, value)
+    for i in 1..len(parts) {
+        plant attr = parts[i].trim()
+        plant key = attr
+        plant arg = ""
+        if plant k = attr.find("=") {
+            key = attr[0..k].trim()
+            arg = attr[k + 1..len(attr)].trim()
+        }
+        match key.lower() {
+            "expires" => c.expires = dates.parse(arg) ?? -1.0
+            "max-age" => c.max_age = _max_age(arg, c.max_age)
+            "domain" => c.domain = if arg.starts_with(".") { arg[1..len(arg)] } else { arg }.lower()
+            "path" => c.path = arg
+            "secure" => c.secure = good
+            "httponly" => c.http_only = good
+            "samesite" => c.same_site = _same_site_name(arg)
+            "partitioned" => c.partitioned = good
+            else => {}
+        }
+    }
+    return c
+}
+
+branch _max_age(arg: str, old: int) -> int {
+    plant digits = if arg.starts_with("-") { arg[1..len(arg)] } else { arg }
+    if digits == "" or not digits.is_digit() {
+        return old
+    }
+    if arg.starts_with("-") {
+        return 0  # RFC 6265 5.2.2: zero or below expires it at once
+    }
+    return try int(digits) ?? 2147483647
+}
+
+## Has a cookie expired at time `now` (seconds since 1970)? `Max-Age`
+## counts from `received`, the time the client got it.
+branch is_expired(c: Cookie, received: float, now: float = time.now()) -> bool {
+    if c.max_age >= 0 {
+        return now >= received + float(c.max_age)
+    }
+    if c.expires >= 0.0 {
+        return now >= c.expires
+    }
+    return bad
+}
+
+# ------------------------------------------------------------------
+# Signed values
+# ------------------------------------------------------------------
+
+## The HMAC-SHA256 (RFC 2104) of `message` with `key`, as 64 hex digits.
+branch hmac_sha256(key: str, message: str) -> str {
+    plant k = key
+    if k.byte_len() > 64 {
+        k = hex.decode(hash.sha256(k))
+    }
+    plant key_hex = hex.encode(k).pad_end(128, "0")
+    plant inner_pad = _xor_hex(key_hex, 0x36)
+    plant outer_pad = _xor_hex(key_hex, 0x5c)
+    plant inner = hex.decode(hash.sha256(inner_pad + message))
+    return hash.sha256(outer_pad + inner)
+}
+
+root _HEX = "0123456789abcdef"
+
+# Each byte of the hex text XORed with `mask`, as raw bytes.
+branch _xor_hex(key_hex: str, mask: int) -> str {
+    plant digits = key_hex.chars()
+    plant out: list[str] = []
+    plant i = 0
+    while i < len(digits) {
+        plant b = (_HEX.find(digits[i]) ?? 0) * 16 + (_HEX.find(digits[i + 1]) ?? 0)
+        plant x = b ^ mask
+        out.push(_HEX[x // 16] + _HEX[x % 16])
+        i += 2
+    }
+    return hex.decode(out.join())
+}
+
+## `value` with a signature: `value.SIGNATURE`, where the signature is the
+## HMAC-SHA256 of the value with `secret`, in URL-safe Base64. The result
+## is a valid cookie value when `value` is. Keep `secret` long and random.
+branch sign(value: str, secret: str) -> str {
+    if secret == "" {
+        throw ValueError("sign needs a secret")
+    }
+    return value + "." + _signature(value, secret)
+}
+
+branch _signature(value: str, secret: str) -> str {
+    return base64.encode_url(hex.decode(hmac_sha256(secret, value)))
+}
+
+## The value of a signed text made by `sign`, or none if the signature
+## doesn't match (it was changed, or signed with another secret). Pass
+## several secrets to accept values signed with older ones while you
+## rotate them.
+branch unsign(signed: str, secret: str, old_secrets: list[str] = []) -> str? {
+    plant cut = -1
+    plant chars = signed.chars()
+    plant pos = len(chars) - 1
+    while pos >= 0 {
+        if chars[pos] == "." {
+            cut = pos
+            break
+        }
+        pos -= 1
+    }
+    if cut < 0 {
+        return none
+    }
+    plant value = signed[0..cut]
+    plant given = signed[cut + 1..len(signed)]
+    plant secrets = [secret] + old_secrets
+    for s in secrets {
+        if s != "" and _same(given, _signature(value, s)) {
+            return value
+        }
+    }
+    return none
+}
+
+# Compare without stopping at the first difference, so the time taken
+# doesn't tell an attacker how much of a signature was right.
+branch _same(a: str, b: str) -> bool {
+    plant x = a.chars()
+    plant y = b.chars()
+    plant same = len(x) == len(y)
+    for i in 0..len(y) {
+        plant left = if i < len(x) { x[i] } else { "" }
+        if left != y[i] {
+            same = bad
+        }
+    }
+    return same
+}

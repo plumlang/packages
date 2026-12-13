@@ -17,11 +17,13 @@ plum add slugify
 | [base32](base32/) | Base32 encoding (RFC 4648): the standard and extended hex alphabets, and Crockford's for bytes and numbers. |
 | [base58](base58/) | Base58 and Base58Check encoding in the Bitcoin, Flickr and Ripple alphabets. |
 | [colour](colour/) | Colours: hex, RGB, HSL and HSV, CSS colour strings and the 148 named colours, lighten, mix and invert, WCAG contrast ratios. |
+| [cookies](cookies/) | HTTP cookies for `net.http`: read the `Cookie` header, write `Set-Cookie` with every attribute, parse `Set-Cookie`, and sign values with HMAC-SHA256. |
 | [cors](cors/) | Cross-origin resource sharing (CORS) middleware for `net.http`: allowed origins with wildcards, preflight requests, credentials, exposed headers and max age. |
 | [figlet](figlet/) | ASCII-art banners: two built-in fonts covering all printable ASCII, and FIGlet .flf fonts with full width, kerning and smushing like the figlet program. |
 | [frontmatter](frontmatter/) | Split YAML (a documented subset), TOML or JSON front matter from Markdown documents, read it as Json, and write it back. |
 | [fuzzy](fuzzy/) | Fuzzy string matching: Levenshtein and Damerau (OSA) distances, Jaro and Jaro-Winkler similarity, and ranked fuzzy search with did-you-mean suggestions. |
 | [graph](graph/) | Directed and undirected graphs: BFS, DFS, shortest and cheapest paths (Dijkstra), topological sort, cycle detection, connected and strongly connected components, DOT output. |
+| [http-retry](http-retry/) | An HTTP client on `net.http` that retries: exponential backoff with jitter, `Retry-After`, idempotent methods only, timeouts, a base URL and default headers, and JSON in and out. |
 | [humanize](humanize/) | Numbers, sizes and times for people: 1.2 MB, 1,234,567, 5.6M, 1 hour and 2 minutes, 3 minutes ago, 21st, and parsing sizes like 10 KiB back to bytes. |
 | [inflect](inflect/) | English inflection: plurals and singulars of nouns, a/an, ordinals (21st, twenty-first), numbers in words, and camelCase, snake_case, kebab-case and Title Case conversions. |
 | [jsonpath](jsonpath/) | JSONPath (RFC 9535) queries over Json values: names, indexes, slices, wildcards, descendants, filters with comparisons and length/count/value, and normalized paths. |
@@ -29,6 +31,7 @@ plum add slugify
 | [lorem](lorem/) | Lorem ipsum placeholder text: words, sentences, paragraphs, titles and text of a given length, the same for the same variant on every run and machine. |
 | [lru-cache](lru-cache/) | A bounded least-recently-used cache from str keys to Json values, with constant-time operations and hit, miss and eviction counts. |
 | [matrix](matrix/) | Dense float matrices and vectors: arithmetic, transpose, determinant, inverse, rank, powers and solving linear systems with partial pivoting. |
+| [rate-limit](rate-limit/) | Token-bucket rate limiting per key (client address, API key, user), with `net.http` middleware that answers 429 with `Retry-After` and `RateLimit` headers. |
 | [roman](roman/) | Roman numerals: encode and decode 1 to 3999, with validation that says what is wrong. |
 | [router](router/) | Express-style routing for `net.http`: typed, optional and wildcard parameters, groups with their own middleware, 404 and 405 with `Allow`, errors as JSON, and JSON API helpers. |
 | [slugify](slugify/) | Text to URL slugs: lowercase ASCII words joined by `-`, accents folded. |

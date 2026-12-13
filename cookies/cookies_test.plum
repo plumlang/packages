@@ -1,0 +1,256 @@
+seed test
+seed hex
+seed net
+seed net.http
+seed ./cookies
+seed ./dates
+
+branch _request(cookie_header: str) -> http.Request {
+    plant req = http.Request("GET", "/")
+    if cookie_header != "" {
+        req.headers["cookie"] = cookie_header
+    }
+    return req
+}
+
+# ---- reading the Cookie header ----
+
+branch test_parse_simple_pairs() {
+    plant got = cookies.parse("a=1; b=two;c=3")
+    assert(got == {"a": "1", "b": "two", "c": "3"}, "got {got}")
+}
+
+branch test_parse_first_name_wins_and_quotes_go() {
+    plant got = cookies.parse("id=\"abc\"; id=later; flag; =empty; e=")
+    assert(got == {"id": "abc", "e": ""}, "got {got}")
+}
+
+branch test_parse_empty_header() {
+    assert(len(cookies.parse("")) == 0, "an empty header has no cookies")
+    assert(len(cookies.parse(" ; ; ")) == 0, "only separators")
+}
+
+branch test_value_may_contain_equals() {
+    plant got = cookies.parse("token=a=b==")
+    assert(got["token"] == "a=b==", "got {got}")
+}
+
+branch test_get_and_all_from_request() {
+    plant req = _request("session=xyz; theme=dark")
+    assert(cookies.get(req, "theme") == "dark", "theme")
+    assert(cookies.get(req, "missing") == none, "missing")
+    assert(len(cookies.all(_request(""))) == 0, "no header")
+}
+
+# ---- writing Set-Cookie ----
+
+branch test_minimal_cookie() {
+    assert(cookies.Cookie("a", "1").to_header() == "a=1", "plain")
+}
+
+branch test_every_attribute() {
+    plant c = cookies.Cookie("sid", "abc123", max_age: 3600, expires: 1445412480.0, domain: "example.com", path: "/", secure: good, http_only: good, same_site: "lax", partitioned: good)
+    plant want = "sid=abc123; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Max-Age=3600; Domain=example.com; Path=/; Secure; HttpOnly; SameSite=Lax; Partitioned"
+    assert(c.to_header() == want, "got {c.to_header()}")
+    assert(str(c) == want, "to_str")
+}
+
+branch test_bad_names_and_values_are_refused() {
+    for name in ["", "a b", "a;b", "a=b", "caf\u{e9}", "a\"b"] {
+        assert(not cookies.is_valid_name(name), "name '{name}' should be invalid")
+    }
+    for value in ["a b", "a;b", "a,b", "a\\b", "\u{e9}", "a\"b", "tab\t"] {
+        assert(not cookies.is_valid_value(value), "value '{value}' should be invalid")
+    }
+    assert(cookies.is_valid_value("\"quoted\""), "a quoted value is fine")
+    assert(cookies.is_valid_value(""), "an empty value is fine")
+    plant e = test.throws(() => {
+        cookies.Cookie("a b", "1").to_header()
+    })
+    assert(e is ValueError and e.message.contains("name"), "got {e.message}")
+    plant e2 = test.throws(() => {
+        cookies.Cookie("a", "x y").to_header()
+    })
+    assert(e2.message.contains("encode it first"), "got {e2.message}")
+}
+
+branch test_attribute_rules() {
+    plant cases = [
+        cookies.Cookie("a", "1", same_site: "None"),
+        cookies.Cookie("a", "1", same_site: "sometimes", secure: good),
+        cookies.Cookie("a", "1", partitioned: good),
+        cookies.Cookie("__Secure-a", "1"),
+        cookies.Cookie("__Host-a", "1", secure: good, path: "/x"),
+        cookies.Cookie("__Host-a", "1", secure: good, path: "/", domain: "example.com"),
+        cookies.Cookie("a", "1", path: "/x; Domain=evil.com"),
+        cookies.Cookie("a", "1", domain: "example.com\r\nx: y"),
+    ]
+    for c in cases {
+        plant e = test.throws(() => {
+            cookies.check(c)
+        })
+        assert(e is ValueError, "{c.name}: got {type_of(e)}")
+    }
+    cookies.check(cookies.Cookie("__Host-a", "1", secure: good, path: "/"))
+    cookies.check(cookies.Cookie("a", "1", same_site: "None", secure: good))
+}
+
+branch test_invalid_cookie_prints_without_throwing() {
+    assert(str(cookies.Cookie("a b", "1")) == "a b=<invalid>", "to_str")
+}
+
+branch test_set_several_and_read_back() {
+    plant res = http.text("ok")
+    cookies.set(res, cookies.Cookie("a", "1"))
+    cookies.set(res, cookies.Cookie("b", "2", http_only: good))
+    cookies.clear(res, "old")
+    plant lines = cookies.set_cookie_headers(res)
+    assert(len(lines) == 3, "got {lines}")
+    assert(lines[0] == "a=1" and lines[1] == "b=2; HttpOnly", "got {lines}")
+    assert(lines[2] == "old=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/", "got {lines[2]}")
+    assert(len(cookies.set_cookie_headers(http.text("none"))) == 0, "no cookies")
+}
+
+branch test_set_throws_on_bad_cookie_and_leaves_response() {
+    plant res = http.text("ok")
+    test.throws(() => {
+        cookies.set(res, cookies.Cookie("bad name", "1"))
+    })
+    assert(res.header("set-cookie") == none, "nothing was added")
+}
+
+# ---- over a real connection ----
+
+branch _raw_get(port: int, path: str, cookie: str) -> str {
+    plant conn = net.connect("127.0.0.1", port, timeout: 5.0)
+    conn.write("GET {path} HTTP/1.1\r\nhost: localhost\r\ncookie: {cookie}\r\nconnection: close\r\n\r\n")
+    plant parts: list[str] = []
+    plant piece = conn.read(timeout: 5.0)
+    while piece != none {
+        parts.push(piece ?? "")
+        piece = conn.read(timeout: 5.0)
+    }
+    conn.close()
+    return parts.join()
+}
+
+branch test_server_sends_each_cookie_on_its_own_line() {
+    plant app = http.server()
+    app.log_errors = bad
+    app.get("/", (req) => {
+        plant res = http.text("seen {cookies.get(req, "visits") ?? "0"}")
+        cookies.set(res, cookies.Cookie("visits", "1", path: "/"))
+        cookies.set(res, cookies.Cookie("theme", "dark", http_only: good))
+        return res
+    })
+    plant port = app.start(0, host: "127.0.0.1")
+    plant raw = _raw_get(port, "/", "visits=7; other=x")
+    app.stop()
+    plant set_lines: list[str] = []
+    for line in raw.split("\r\n") {
+        if line.lower().starts_with("set-cookie:") {
+            set_lines.push(line)
+        }
+    }
+    assert(set_lines == ["set-cookie: visits=1; Path=/", "set-cookie: theme=dark; HttpOnly"], "got {set_lines}")
+    assert(raw.ends_with("seen 7"), "got {raw}")
+}
+
+# ---- reading Set-Cookie ----
+
+branch test_parse_set_cookie_attributes() {
+    plant c = cookies.parse_set_cookie("sid=\"abc\"; Path=/app; Domain=.Example.COM; Max-Age=60; Secure; HttpOnly; SameSite=strict; Partitioned; Unknown=1")
+    assert(c.name == "sid" and c.value == "abc", "got {c.name}={c.value}")
+    assert(c.path == "/app" and c.domain == "example.com", "path {c.path} domain {c.domain}")
+    assert(c.max_age == 60 and c.secure and c.http_only and c.partitioned, "flags")
+    assert(c.same_site == "Strict", "same_site {c.same_site}")
+}
+
+branch test_parse_set_cookie_expires_forms() {
+    plant want = 1445412480.0
+    for text in ["Wed, 21 Oct 2015 07:28:00 GMT", "Wed, 21-Oct-2015 07:28:00 GMT", "Wednesday, 21-Oct-15 07:28:00 GMT", "Wed Oct 21 07:28:00 2015"] {
+        plant c = cookies.parse_set_cookie("a=1; Expires={text}")
+        assert(c.expires == want, "{text}: got {c.expires}")
+    }
+    plant bad_date = cookies.parse_set_cookie("a=1; Expires=someday")
+    assert(bad_date.expires < 0.0, "an unreadable date is left out")
+}
+
+branch test_parse_set_cookie_max_age_edge_cases() {
+    assert(cookies.parse_set_cookie("a=1; Max-Age=-5").max_age == 0, "negative expires at once")
+    assert(cookies.parse_set_cookie("a=1; Max-Age=soon").max_age == -1, "not a number is ignored")
+    assert(cookies.parse_set_cookie("a=1; Max-Age=99999999999999999999999").max_age == 2147483647, "huge is capped")
+}
+
+branch test_parse_set_cookie_errors() {
+    for text in ["novalue", "=1; Path=/", ""] {
+        plant e = test.throws(() => {
+            cookies.parse_set_cookie(text)
+        })
+        assert(e is ValueError, "'{text}': got {type_of(e)}")
+    }
+}
+
+branch test_round_trip() {
+    plant c = cookies.Cookie("k", "v", max_age: 10, path: "/", secure: good, same_site: "None")
+    plant back = cookies.parse_set_cookie(c.to_header())
+    assert(back.to_header() == c.to_header(), "got {back.to_header()}")
+}
+
+branch test_is_expired() {
+    plant c = cookies.Cookie("a", "1", max_age: 10)
+    assert(not cookies.is_expired(c, 100.0, now: 105.0), "not yet")
+    assert(cookies.is_expired(c, 100.0, now: 110.0), "at max-age")
+    plant d = cookies.Cookie("a", "1", expires: 50.0)
+    assert(cookies.is_expired(d, 0.0, now: 60.0) and not cookies.is_expired(d, 0.0, now: 40.0), "expires")
+    assert(not cookies.is_expired(cookies.Cookie("a", "1"), 0.0), "a session cookie")
+}
+
+# ---- dates ----
+
+branch test_dates_round_trip() {
+    for t in [0.0, 951782400.0, 1445412480.0, 4102444800.0] {
+        plant text = dates.format(t)
+        assert(dates.parse(text) == t, "{t} -> {text} -> {dates.parse(text)}")
+    }
+    assert(dates.days_from_civil(2000, 3, 1) == 11017, "2000-03-01")
+    assert(dates.parse("Fri, 31 Feb") == none, "no year")
+    assert(dates.parse("Wed, 21 Oct 2015 25:00:00 GMT") == none, "hour 25")
+}
+
+# ---- HMAC and signing ----
+
+branch test_hmac_rfc4231_vectors() {
+    plant key1 = "\u{b}".repeat(20)
+    assert(cookies.hmac_sha256(key1, "Hi There") == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", "case 1")
+    assert(cookies.hmac_sha256("Jefe", "what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "case 2")
+    plant long_key = hex.decode("aa".repeat(131))
+    plant got = cookies.hmac_sha256(long_key, "Test Using Larger Than Block-Size Key - Hash Key First")
+    assert(got == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", "case 6: {got}")
+}
+
+branch test_sign_and_unsign() {
+    plant signed = cookies.sign("user=42", "s3cret")
+    assert(signed.starts_with("user=42."), "got {signed}")
+    assert(cookies.is_valid_value(signed), "a signed value is a valid cookie value: {signed}")
+    assert(cookies.unsign(signed, "s3cret") == "user=42", "unsign")
+    assert(cookies.unsign(signed, "other") == none, "wrong secret")
+    assert(cookies.unsign("user=43." + signed.split(".")[1], "s3cret") == none, "changed value")
+    assert(cookies.unsign(signed + "x", "s3cret") == none, "changed signature")
+    assert(cookies.unsign("nodot", "s3cret") == none, "no signature")
+    assert(cookies.unsign("", "s3cret") == none, "empty")
+}
+
+branch test_unsign_with_rotated_secrets_and_dots_in_value() {
+    plant signed = cookies.sign("a.b.c", "old")
+    assert(cookies.unsign(signed, "new", old_secrets: ["older", "old"]) == "a.b.c", "an old secret still works")
+    assert(cookies.unsign(signed, "new") == none, "without it, no")
+}
+
+branch test_sign_needs_a_secret() {
+    plant e = test.throws(() => {
+        cookies.sign("x", "")
+    })
+    assert(e is ValueError, "got {type_of(e)}")
+    assert(cookies.unsign("x.y", "") == none, "an empty secret never verifies")
+}

@@ -1,0 +1,250 @@
+seed test
+seed time
+seed net.http
+seed ./http_retry
+
+# A server whose routes fail a given number of times before they answer.
+tree Flaky {
+    calls: map[str, int] = {:}
+    bodies: list[str] = []
+}
+
+tree Waits {
+    delays: list[float] = []
+    attempts: list[str] = []
+}
+
+branch _server(f: Flaky) -> http.Server {
+    plant app = http.server()
+    app.log_errors = bad
+    app.get("/ok", (req) => http.json({"hello": "plum", "auth": req.header("authorization") ?? ""}))
+    app.get("/fail/:times/:status", (req) => {
+        plant key = req.path
+        plant n = (f.calls.get(key) ?? 0) + 1
+        f.calls[key] = n
+        if n <= int(req.params["times"]) {
+            plant res = http.status(int(req.params["status"]))
+            if plant ra = req.query.get("retry_after") {
+                res.headers["retry-after"] = ra
+            }
+            return res
+        }
+        return http.json({"calls": n})
+    })
+    app.post("/fail/:times/:status", (req) => {
+        f.bodies.push(req.body)
+        plant n = (f.calls.get(req.path) ?? 0) + 1
+        f.calls[req.path] = n
+        if n <= int(req.params["times"]) {
+            return http.status(int(req.params["status"]))
+        }
+        plant got: Json = req.body
+        if req.body.starts_with("\{") {
+            got = req.json()
+        }
+        return http.json({"calls": n, "got": got}, status: 201)
+    })
+    app.get("/slow", (req) => {
+        time.sleep(1.0)
+        return http.text("late")
+    })
+    app.delete("/thing", (req) => http.Response(204, "", {:}))
+    app.get("/text", (req) => http.text("not json"))
+    app.get("/missing", (req) => http.json({"error": "nope"}, status: 404))
+    return app
+}
+
+branch _client(base: str, w: Waits) -> http_retry.Client {
+    return http_retry.Client(base_url: base, jitter: bad, sleep: (s: float) => {
+        w.delays.push(s)
+    }, on_retry: (a: http_retry.Attempt) => {
+        w.attempts.push(str(a))
+    })
+}
+
+# ---- pure parts ----
+
+branch test_backoff() {
+    assert(http_retry.backoff(1, 0.25, 8.0, jitter: bad) == 0.25, "first")
+    assert(http_retry.backoff(2, 0.25, 8.0, jitter: bad) == 0.5, "doubles")
+    assert(http_retry.backoff(4, 0.25, 8.0, jitter: bad) == 2.0, "fourth")
+    assert(http_retry.backoff(30, 0.25, 8.0, jitter: bad) == 8.0, "capped")
+    for i in 0..50 {
+        plant d = http_retry.backoff(3, 1.0, 10.0)
+        assert(d >= 2.0 and d <= 4.0, "equal jitter between half and all: {d}")
+    }
+}
+
+branch test_is_idempotent() {
+    for m in ["GET", "head", "PUT", "DELETE", "OPTIONS"] {
+        assert(http_retry.is_idempotent(m), m)
+    }
+    assert(not http_retry.is_idempotent("POST") and not http_retry.is_idempotent("PATCH"), "post, patch")
+    assert(http_retry.is_idempotent("POST", {"Idempotency-Key": "abc"}), "with a key")
+    assert(not http_retry.is_idempotent("POST", {"idempotency-key": ""}), "an empty key")
+}
+
+branch test_parse_retry_after() {
+    assert(http_retry.parse_retry_after("120") == 120.0, "seconds")
+    assert(http_retry.parse_retry_after(" 0 ") == 0.0, "zero")
+    assert(http_retry.parse_retry_after("Wed, 21 Oct 2015 07:28:30 GMT", now: 1445412480.0) == 30.0, "a date")
+    assert(http_retry.parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT", now: 1445412490.0) == 0.0, "a past date")
+    assert(http_retry.parse_retry_after("soon") == none and http_retry.parse_retry_after("-5") == none and http_retry.parse_retry_after("") == none, "bad")
+}
+
+branch test_url_for() {
+    plant c = http_retry.Client(base_url: "https://api.test/v1/")
+    assert(c.url_for("/users") == "https://api.test/v1/users", "slash")
+    assert(c.url_for("users") == "https://api.test/v1/users", "no slash")
+    assert(c.url_for("?q=1") == "https://api.test/v1?q=1", "query")
+    assert(c.url_for("") == "https://api.test/v1", "empty")
+    assert(c.url_for("http://other.test/x") == "http://other.test/x", "whole URL")
+    assert(http_retry.Client().url_for("/x") == "/x", "no base")
+}
+
+# ---- against a real server ----
+
+branch test_retries_until_success() {
+    plant f = Flaky()
+    plant w = Waits()
+    plant app = _server(f)
+    plant port = app.start(0, host: "127.0.0.1")
+    plant c = _client("http://127.0.0.1:{port}", w)
+    plant res = c.get("/fail/2/503")
+    app.stop()
+    assert(res.status == 200 and res.json().get("calls").int() == 3, "third try: {res} {res.body}")
+    assert(w.delays == [0.25, 0.5], "delays {w.delays}")
+    assert(len(w.attempts) == 2 and w.attempts[0].ends_with("/fail/2/503: try 1 failed (503), next in 0.25 s"), "reports {w.attempts}")
+}
+
+branch test_gives_up_and_returns_last_response() {
+    plant f = Flaky()
+    plant w = Waits()
+    plant app = _server(f)
+    plant port = app.start(0, host: "127.0.0.1")
+    plant c = _client("http://127.0.0.1:{port}", w)
+    c.retries = 2
+    plant res = c.get("/fail/9/502")
+    app.stop()
+    assert(res.status == 502, "last response: {res}")
+    assert(f.calls["/fail/9/502"] == 3, "1 + 2 retries: {f.calls}")
+}
+
+branch test_does_not_retry_other_statuses() {
+    plant f = Flaky()
+    plant w = Waits()
+    plant app = _server(f)
+    plant port = app.start(0, host: "127.0.0.1")
+    plant c = _client("http://127.0.0.1:{port}", w)
+    plant res = c.get("/fail/1/400")
+    app.stop()
+    assert(res.status == 400 and len(w.delays) == 0, "400 isn't retried: {res}")
+}
+
+branch test_post_is_retried_only_when_safe() {
+    plant f = Flaky()
+    plant w = Waits()
+    plant app = _server(f)
+    plant port = app.start(0, host: "127.0.0.1")
+    plant c = _client("http://127.0.0.1:{port}", w)
+    plant once = c.post("/fail/1/503", "a")
+    plant keyed = c.post("/fail/1/500", "b", headers: {"Idempotency-Key": "k-1"})
+    c.retry_all_methods = good
+    plant forced = c.post("/fail/1/429", "c")
+    app.stop()
+    assert(once.status == 503, "a POST isn't retried: {once}")
+    assert(keyed.status == 201, "with an Idempotency-Key it is: {keyed}")
+    assert(forced.status == 201, "retry_all_methods: {forced}")
+    assert(f.bodies == ["a", "b", "b", "c", "c"], "bodies sent again: {f.bodies}")
+}
+
+branch test_retry_after_is_honoured_and_capped() {
+    plant f = Flaky()
+    plant w = Waits()
+    plant app = _server(f)
+    plant port = app.start(0, host: "127.0.0.1")
+    plant c = _client("http://127.0.0.1:{port}", w)
+    plant res = c.get("/fail/1/429?retry_after=3")
+    c.max_retry_after = 5.0
+    plant too_long = c.get("/fail/1/503?retry_after=120")
+    app.stop()
+    assert(res.status == 200 and w.delays == [3.0], "waited as told: {w.delays}")
+    assert(too_long.status == 503 and len(w.delays) == 1, "gave up at once: {too_long} {w.delays}")
+}
+
+branch test_timeouts_and_refused_connections_throw_net_error() {
+    plant f = Flaky()
+    plant w = Waits()
+    plant app = _server(f)
+    plant port = app.start(0, host: "127.0.0.1")
+    plant c = _client("http://127.0.0.1:{port}", w)
+    c.timeout = 0.2
+    c.retries = 1
+    plant e = test.throws(() => {
+        c.get("/slow")
+    })
+    assert(e is NetError, "a timeout: {type_of(e)} {e.message}")
+    assert(len(w.delays) == 1, "retried once: {w.delays}")
+    app.stop()
+    plant closed = http.server()
+    plant dead_port = closed.start(0, host: "127.0.0.1")
+    closed.stop()
+    plant c2 = _client("http://127.0.0.1:{dead_port}", w)
+    c2.retries = 2
+    plant e2 = test.throws(() => {
+        c2.get("/")
+    })
+    assert(e2 is NetError and len(w.delays) == 3, "refused, retried twice: {e2.message} {w.delays}")
+}
+
+branch test_bad_url_is_not_retried() {
+    plant w = Waits()
+    plant c = _client("", w)
+    plant e = test.throws(() => {
+        c.get("ftp://x/y")
+    })
+    assert(e is ValueError and len(w.delays) == 0, "got {type_of(e)}")
+}
+
+branch test_json_helpers() {
+    plant f = Flaky()
+    plant w = Waits()
+    plant app = _server(f)
+    plant port = app.start(0, host: "127.0.0.1")
+    plant c = _client("http://127.0.0.1:{port}", w)
+    c.headers = {"Authorization": "Bearer t0k"}
+    plant hello = c.get_json("/ok")
+    plant made = c.post_json("/fail/0/500", {"name": "plum", "tags": [1, 2]})
+    plant gone = c.delete_json("/thing")
+    plant missing = test.throws(() => {
+        c.get_json("/missing")
+    })
+    plant not_json = test.throws(() => {
+        c.get_json("/text")
+    })
+    app.stop()
+    assert(hello.get("hello").str() == "plum", "get_json {hello}")
+    assert(hello.get("auth").str() == "Bearer t0k", "default headers {hello}")
+    assert(made.get("got").get("tags").at(1).int() == 2, "post_json {made}")
+    assert(gone.is_null(), "204 is null")
+    assert(missing is http_retry.StatusError and missing.message.contains("404 Not Found"), "status error: {missing.message}")
+    assert(not_json is ParseError, "not json: {type_of(not_json)}")
+}
+
+branch test_status_error_fields() {
+    plant f = Flaky()
+    plant w = Waits()
+    plant app = _server(f)
+    plant port = app.start(0, host: "127.0.0.1")
+    plant c = _client("http://127.0.0.1:{port}", w)
+    plant status = 0
+    plant body = ""
+    try {
+        c.get_json("/missing")
+    } catch e: http_retry.StatusError {
+        status = e.status
+        body = e.body
+    }
+    app.stop()
+    assert(status == 404 and body.contains("nope"), "{status} {body}")
+}

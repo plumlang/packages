@@ -1,0 +1,195 @@
+seed test
+seed net.http
+seed ./rate_limit
+
+tree FakeClock {
+    now: float = 1000.0
+}
+
+branch _limiter(rate: float, burst: int, clock: FakeClock) -> rate_limit.Limiter {
+    return rate_limit.Limiter(rate, burst, clock: () => clock.now)
+}
+
+branch _req(remote: str, path: str = "/") -> http.Request {
+    return http.Request("GET", path, remote: remote)
+}
+
+# ---- the bucket ----
+
+branch test_burst_then_refused() {
+    plant clock = FakeClock()
+    plant l = _limiter(1.0, 3, clock)
+    for i in 0..3 {
+        plant d = l.take("a")
+        assert(d.allowed and d.remaining == 2 - i, "request {i}: {d}")
+    }
+    plant d = l.take("a")
+    assert(not d.allowed, "the fourth is refused")
+    assert(d.retry_after == 1.0, "one token a second: {d.retry_after}")
+    assert(d.remaining == 0 and d.limit == 3, "remaining {d.remaining}")
+    assert(d.reset_after == 3.0, "full again in 3 s: {d.reset_after}")
+    assert(str(d) == "refused (retry in 1.0 s)", "prints as {d}")
+}
+
+branch test_refills_with_time() {
+    plant clock = FakeClock()
+    plant l = _limiter(2.0, 2, clock)
+    l.take("a")
+    l.take("a")
+    assert(not l.take("a").allowed, "empty")
+    clock.now += 0.25
+    plant d = l.take("a")
+    assert(not d.allowed and d.retry_after == 0.25, "half a token: {d.retry_after}")
+    clock.now += 0.25
+    assert(l.take("a").allowed, "one token after 0.5 s")
+    clock.now += 100.0
+    plant full = l.peek("a")
+    assert(full.remaining == 2, "never more than burst: {full.remaining}")
+}
+
+branch test_keys_are_separate() {
+    plant clock = FakeClock()
+    plant l = _limiter(1.0, 1, clock)
+    assert(l.take("a").allowed and l.take("b").allowed, "one each")
+    assert(not l.take("a").allowed and not l.take("b").allowed, "both empty")
+    assert(l.size() == 2, "two keys")
+    l.reset("a")
+    assert(l.take("a").allowed, "reset gives a full bucket")
+    l.clear()
+    assert(l.size() == 0, "cleared")
+}
+
+branch test_cost_and_peek() {
+    plant clock = FakeClock()
+    plant l = _limiter(1.0, 5, clock)
+    assert(l.take("a", cost: 4).allowed, "four at once")
+    plant p = l.peek("a", cost: 2)
+    assert(not p.allowed and p.retry_after == 1.0, "peek: {p}")
+    assert(l.peek("a").allowed, "one is left")
+    assert(l.take("a").allowed, "peek took nothing")
+    assert(l.take("a", cost: 0).allowed, "a cost of 0 is always allowed")
+}
+
+branch test_bad_settings_throw() {
+    plant clock = FakeClock()
+    for l in [_limiter(0.0, 1, clock), _limiter(-1.0, 1, clock), _limiter(1.0, 0, clock)] {
+        plant e = test.throws(() => {
+            l.take("a")
+        })
+        assert(e is ValueError, "got {type_of(e)}")
+    }
+    plant e = test.throws(() => {
+        _limiter(1.0, 2, clock).take("a", cost: 3)
+    })
+    assert(e.message.contains("never fit"), "got {e.message}")
+}
+
+branch test_prune_and_max_keys() {
+    plant clock = FakeClock()
+    plant l = _limiter(1.0, 2, clock)
+    l.max_keys = 3
+    l.take("a")
+    l.take("b")
+    clock.now += 10.0
+    l.take("c")
+    l.prune()
+    assert(l.size() == 1, "a and b are full again: {l.size()}")
+    l.take("d")
+    l.take("e")
+    l.take("f")
+    assert(l.size() <= 3, "never above max_keys: {l.size()}")
+    assert(not l.take("f").allowed or l.peek("f").remaining == 0, "the newest key is kept")
+}
+
+branch test_constructors() {
+    plant s = rate_limit.per_second(5)
+    assert(s.rate == 5.0 and s.burst == 5, "per second")
+    plant m = rate_limit.per_minute(60, burst: 10)
+    assert(m.rate == 1.0 and m.burst == 10, "per minute")
+    plant h = rate_limit.per_hour(7200)
+    assert(h.rate == 2.0 and h.burst == 7200, "per hour")
+}
+
+# ---- addresses and headers ----
+
+branch test_client_address() {
+    assert(rate_limit.client_address(_req("203.0.113.7:51234")) == "203.0.113.7", "ipv4")
+    assert(rate_limit.client_address(_req("[::1]:8080")) == "::1", "ipv6")
+    assert(rate_limit.client_address(_req("")) == "", "none")
+    plant req = _req("10.0.0.1:1")
+    req.headers["x-forwarded-for"] = " 198.51.100.4 , 10.0.0.1"
+    assert(rate_limit.forwarded_address(req) == "198.51.100.4", "forwarded")
+    assert(rate_limit.forwarded_address(_req("10.0.0.1:1")) == "10.0.0.1", "no header")
+}
+
+branch test_headers_for() {
+    plant ok = rate_limit.headers_for(rate_limit.Decision(good, 10, 9, 0.0, 0.4))
+    assert(ok == {"ratelimit-limit": "10", "ratelimit-remaining": "9", "ratelimit-reset": "1"}, "got {ok}")
+    plant no = rate_limit.headers_for(rate_limit.Decision(bad, 10, 0, 0.2, 10.0))
+    assert(no["retry-after"] == "1", "at least one second: {no}")
+}
+
+# ---- middleware ----
+
+branch _app(l: rate_limit.Limiter, options: rate_limit.Options) -> http.Server {
+    plant app = http.server()
+    app.log_errors = bad
+    app.use(rate_limit.middleware(l, options))
+    app.get("/", (req) => http.text("hi"))
+    app.get("/health", (req) => http.text("up"))
+    return app
+}
+
+branch test_middleware_refuses_with_429() {
+    plant clock = FakeClock()
+    plant app = _app(_limiter(1.0, 2, clock), rate_limit.Options())
+    plant a = app.handle(_req("1.2.3.4:1"))
+    plant b = app.handle(_req("1.2.3.4:2"))
+    plant c = app.handle(_req("1.2.3.4:3"))
+    plant other = app.handle(_req("5.6.7.8:1"))
+    assert(a.status == 200 and a.header("ratelimit-remaining") == "1", "first: {a} {a.headers}")
+    assert(b.status == 200 and b.header("ratelimit-remaining") == "0", "second")
+    assert(c.status == 429 and c.header("retry-after") == "1", "third: {c} {c.headers}")
+    assert(c.body.contains("Too many requests"), "body {c.body}")
+    assert(other.status == 200, "another client has its own bucket")
+}
+
+branch _by_api_key(req: http.Request) -> str => req.header("x-api-key") ?? "anonymous"
+branch _health(req: http.Request) -> bool => req.path == "/health"
+branch _expensive(req: http.Request) -> int => if req.query.get("big") != none { 2 } else { 1 }
+
+branch _json_refusal(req: http.Request, d: rate_limit.Decision) -> http.Response {
+    return http.json({"error": "slow down", "retry_after": d.retry_after}, status: 429)
+}
+
+branch test_middleware_options() {
+    plant clock = FakeClock()
+    plant o = rate_limit.Options(key: _by_api_key, skip: _health, cost: _expensive, refuse: _json_refusal, headers: bad)
+    plant app = _app(_limiter(1.0, 2, clock), o)
+    for i in 0..5 {
+        assert(app.handle(_req("1.1.1.1:1", "/health")).status == 200, "health is never limited")
+    }
+    plant big = _req("1.1.1.1:1")
+    big.query["big"] = "1"
+    big.headers["x-api-key"] = "k1"
+    plant first = app.handle(big)
+    assert(first.status == 200 and first.header("ratelimit-limit") == none, "no headers: {first.headers}")
+    plant again = app.handle(big)
+    assert(again.status == 429 and again.json().get("error").str() == "slow down", "json refusal: {again.body}")
+    assert(again.header("retry-after") == "2", "retry-after is always sent: {again.headers}")
+    plant other_key = _req("1.1.1.1:1")
+    other_key.headers["x-api-key"] = "k2"
+    assert(app.handle(other_key).status == 200, "keys, not addresses")
+}
+
+branch test_over_a_real_connection() {
+    plant app = _app(rate_limit.per_minute(60, burst: 2), rate_limit.Options())
+    plant port = app.start(0, host: "127.0.0.1")
+    plant url = "http://127.0.0.1:{port}/"
+    plant codes: list[int] = []
+    for i in 0..3 {
+        codes.push(http.get(url).status)
+    }
+    app.stop()
+    assert(codes == [200, 200, 429], "got {codes}")
+}

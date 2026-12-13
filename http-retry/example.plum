@@ -1,0 +1,34 @@
+## Fetch a JSON document, retrying when the network or the server
+## stumbles. Run it with `plum run . URL` (by default it asks a local
+## server it starts, which fails twice before it answers).
+
+seed net.http
+seed os
+seed ./http_retry
+
+branch report(a: http_retry.Attempt) {
+    drop("retrying: {a}")
+}
+
+tree Flaky {
+    calls: int = 0
+}
+
+plant args = os.args()
+plant url = if len(args) > 0 { args[0] } else { "" }
+if url == "" {
+    plant flaky = Flaky()
+    plant app = http.server()
+    app.log_errors = bad
+    app.get("/status", (req) => {
+        flaky.calls += 1
+        if flaky.calls < 3 {
+            return http.status(503)
+        }
+        return http.json({"status": "green", "calls": flaky.calls})
+    })
+    url = "http://127.0.0.1:{app.start(0, host: "127.0.0.1")}/status"
+}
+
+plant client = http_retry.Client(retries: 4, base_delay: 0.1, on_retry: report)
+drop(client.get_json(url))
