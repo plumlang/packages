@@ -1,6 +1,6 @@
 [package]
 name = "jsonpath"
-version = "1.0.0"
+version = "1.0.1"
 entry = "jsonpath.plum"
 description = "JSONPath (RFC 9535) queries over Json values: names, indexes, slices, wildcards, descendants, filters with comparisons and length/count/value, and normalized paths"
 license = "Apache-2.0"

@@ -648,7 +648,7 @@ branch _needs_quotes(s: str) -> bool {
     }
     plant reread = try _plain(s, 0)
     if plant r = reread {
-        if type_of(r) != "str" {
+        if r.type_name() != "string" {
             return good
         }
     } else {
@@ -668,25 +668,20 @@ branch _needs_quotes(s: str) -> bool {
     return bad
 }
 
+# Asks the value for its JSON kind (`type_name`), not `type_of`, which
+# names the checker's type ("Json") from plum 2.4. A number is written as
+# JSON writes it, so a float keeps its "." or exponent (2.0, 1e+300).
 branch _scalar(v: Json) -> str {
-    plant t = type_of(v)
-    if t == "none" {
+    plant t = v.type_name()
+    if t == "null" {
         return "null"
     }
     if t == "bool" {
         return if v.bool() ?? bad { "true" } else { "false" }
     }
-    if t == "str" {
+    if t == "string" {
         plant s = v.str() ?? ""
         return if _needs_quotes(s) { json.stringify(s) } else { s }
-    }
-    if t == "float" {
-        plant f = v.float() ?? 0.0
-        plant text = json.stringify(f)
-        if not text.contains(".") and not text.contains("e") {
-            return text + ".0"
-        }
-        return text
     }
     return json.stringify(v)
 }

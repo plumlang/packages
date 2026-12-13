@@ -85,7 +85,7 @@ tree Expectation {
     ## Of the type named: `"int"`, `"float"`, `"number"` (either), `"str"`,
     ## `"bool"`, `"list"`, `"map"` or `"none"`.
     branch to_be_a(type_name: str) -> Expectation {
-        plant got = type_of(self.actual)
+        plant got = diff.kind_of(self.actual)
         plant ok = got == type_name or (type_name == "number" and (got == "int" or got == "float"))
         if not ok {
             self.fail("expected {diff.article(type_name)}, got {diff.article(got)}: {diff.show(self.actual)}")

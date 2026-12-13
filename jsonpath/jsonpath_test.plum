@@ -124,6 +124,9 @@ branch test_filter_comparisons() {
     assert(jsonpath.paths(doc, "$[?@.n != 1]").contains("$[5]"))
     assert(jsonpath.paths(doc, "$[?@.n == @.missing]") == ["$[5]"], "nothing == nothing")
     _invalid("$[?@.n == [1]]")
+    plant big: Json = [9007199254740993, 9007199254740992]
+    assert(jsonpath.paths(big, "$[?@ > 9007199254740992]") == ["$[0]"], "ints past 2^53 compare exactly")
+    assert(jsonpath.paths(big, "$[?@ < 9007199254740993]") == ["$[1]"])
 }
 
 branch test_filter_logic() {
