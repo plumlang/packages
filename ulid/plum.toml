@@ -1,0 +1,10 @@
+[package]
+name = "ulid"
+version = "1.0.0"
+entry = "ulid.plum"
+description = "ULIDs: sortable 128-bit identifiers in Crockford base32, with secure randomness, a monotonic generator, parsing, timestamps and UUID conversion"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["ulid", "id", "identifier", "uuid", "sortable", "base32"]
+plum = ">=2.3"

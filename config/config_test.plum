@@ -1,0 +1,280 @@
+seed fs
+seed json
+seed path
+seed test
+seed ./config
+
+tree FakeEnv {
+    vars: map[str, str] = {:}
+
+    branch get(name: str) -> str? => self.vars.get(name)
+}
+
+branch _with_env(vars: map[str, str]) -> config.Config {
+    plant fake = FakeEnv(vars)
+    plant c = config.Config((name) => fake.get(name))
+    c.defaults({"server": {"host": "localhost", "port": 8080, "tls": bad}, "debug": bad, "ratio": 0.5, "name": "app", "tags": ["a", "b"]})
+    return c
+}
+
+branch _temp(name: str, text: str) -> str {
+    plant p = path.join([fs.temp_dir(), "plum-config-test-{name}"])
+    fs.write(p, text)
+    return p
+}
+
+branch test_defaults_and_getters() {
+    plant c = _with_env({:})
+    assert(c.get_str("server.host") == "localhost")
+    assert(c.get_int("server.port") == 8080)
+    assert(not c.get_bool("server.tls"))
+    assert(c.get_float("ratio") == 0.5)
+    assert(c.get_float("server.port") == 8080.0, "an int reads as a float")
+    assert(c.get_strs("tags") == ["a", "b"])
+    assert(c.keys() == ["server.host", "server.port", "server.tls", "debug", "ratio", "name", "tags"], "{c.keys()}")
+    assert(c.source("server.port") == "defaults")
+    assert(c.source("nope") == none)
+}
+
+branch test_get_str_writes_scalars() {
+    plant c = _with_env({:})
+    assert(c.get_str("server.port") == "8080")
+    assert(c.get_str("debug") == "false")
+    assert(c.get_str("ratio") == "0.5")
+}
+
+branch test_missing_key_errors() {
+    plant c = _with_env({:})
+    plant e = test.throws(() => {
+        c.get_str("database.url")
+    })
+    assert(e is config.ConfigError, "got {type_of(e)}")
+    assert(e.message == "config: missing setting 'database.url'", e.message)
+    try {
+        c.get_int("nope")
+    } catch ce: config.ConfigError {
+        assert(ce.key == "nope")
+    }
+    plant t = test.throws(() => {
+        c.get_str("server")
+    })
+    assert(t.message.contains("is a table"), t.message)
+}
+
+branch test_wrong_type_errors() {
+    plant c = _with_env({:})
+    plant e = test.throws(() => {
+        c.get_int("server.host")
+    })
+    assert(e is config.ConfigError)
+    assert(e.message == "config: 'server.host' should be a whole number, but is \"localhost\" (from defaults)", e.message)
+    plant b = test.throws(() => {
+        c.get_bool("name")
+    })
+    assert(b.message.contains("true or false"))
+    plant s = test.throws(() => {
+        c.get_str("tags")
+    })
+    assert(s is config.ConfigError)
+    plant f = test.throws(() => {
+        c.get_int("ratio")
+    })
+    assert(f is config.ConfigError, "0.5 isn't a whole number")
+}
+
+branch test_defaults_with_or() {
+    plant c = _with_env({:})
+    assert(c.str_or("missing", "x") == "x")
+    assert(c.int_or("missing", 3) == 3)
+    assert(c.float_or("missing", 1.5) == 1.5)
+    assert(c.bool_or("missing", good))
+    assert(c.int_or("server.port", 1) == 8080)
+    plant e = test.throws(() => {
+        c.int_or("server.host", 1)
+    })
+    assert(e is config.ConfigError, "a wrong type is still an error")
+}
+
+branch test_toml_layer() {
+    plant c = _with_env({:})
+    c.load_toml("""
+        debug = true
+        [server]
+        port = 9000
+        [database]
+        url = "postgres://localhost/app"
+        pool = 5
+        """, source: "app.toml")
+    assert(c.get_int("server.port") == 9000)
+    assert(c.get_str("server.host") == "localhost", "kept from defaults")
+    assert(c.get_bool("debug"))
+    assert(c.get_str("database.url") == "postgres://localhost/app")
+    assert(c.source("server.port") == "app.toml")
+    assert(c.source("server.host") == "defaults")
+}
+
+branch test_json_layer() {
+    plant c = _with_env({:})
+    c.load_json("\{\"server\": \{\"port\": 7000\}, \"tags\": [\"x\"]\}")
+    assert(c.get_int("server.port") == 7000)
+    assert(c.get_strs("tags") == ["x"])
+    assert(c.source("tags") == "json")
+}
+
+branch test_load_file_by_extension() {
+    plant t = _temp("a.toml", "[server]\nport = 1234\n")
+    plant j = _temp("b.json", "\{\"name\": \"from-json\"\}")
+    plant c = _with_env({:})
+    assert(c.load_file(t))
+    assert(c.load_file(j))
+    fs.remove(t)
+    fs.remove(j)
+    assert(c.get_int("server.port") == 1234)
+    assert(c.get_str("name") == "from-json")
+    assert(c.source("name") == j)
+}
+
+branch test_load_file_missing_and_bad() {
+    plant c = _with_env({:})
+    assert(not c.load_file("/no/such/dir/app.toml", optional: good))
+    plant e = test.throws(() => {
+        c.load_file("/no/such/dir/app.toml")
+    })
+    assert(e is IOError)
+    plant ini = _temp("c.ini", "x=1")
+    plant u = test.throws(() => {
+        c.load_file(ini)
+    })
+    fs.remove(ini)
+    assert(u is ValueError)
+    plant bad_toml = _temp("d.toml", "port = = 3")
+    plant p = test.throws(() => {
+        c.load_file(bad_toml)
+    })
+    fs.remove(bad_toml)
+    assert(p is ParseError)
+    assert(p.message.contains(bad_toml), p.message)
+}
+
+branch test_env_layer_converts_to_known_types() {
+    plant c = _with_env({"APP_SERVER_PORT": "9090", "APP_DEBUG": "yes", "APP_RATIO": "0.75", "APP_NAME": "prod", "APP_TAGS": "x, y ,z", "OTHER_NAME": "ignored"})
+    plant changed = c.load_env("APP")
+    assert(changed == ["server.port", "debug", "ratio", "name", "tags"], "{changed}")
+    assert(c.get_int("server.port") == 9090)
+    assert(c.get(("server.port")).int() == 9090, "stored as an int")
+    assert(c.get_bool("debug"))
+    assert(c.get_float("ratio") == 0.75)
+    assert(c.get_str("name") == "prod")
+    assert(c.get_strs("tags") == ["x", "y", "z"])
+    assert(c.source("server.port") == "env:APP_SERVER_PORT")
+}
+
+branch test_env_json_array_and_extra_keys() {
+    plant c = _with_env({"APP_TAGS": "[1, 2]", "APP_DATABASE_URL": "sqlite:x.db", "APP_LOG_LEVEL": "debug"})
+    c.load_env("app", extra: ["database.url", "log-level"])
+    assert(c.get_ints("tags") == [1, 2])
+    assert(c.get_str("database.url") == "sqlite:x.db")
+    assert(c.get_str("log-level") == "debug")
+}
+
+branch test_env_bad_values() {
+    plant c = _with_env({"APP_SERVER_PORT": "eighty"})
+    plant e = test.throws(() => {
+        c.load_env("APP")
+    })
+    assert(e is config.ConfigError)
+    assert(e.message == "config: APP_SERVER_PORT='eighty' should be a whole number, for 'server.port'", e.message)
+    plant b = _with_env({"APP_DEBUG": "maybe"})
+    plant e2 = test.throws(() => {
+        b.load_env("APP")
+    })
+    assert(e2 is config.ConfigError)
+}
+
+branch test_layers_in_order() {
+    plant c = _with_env({"APP_SERVER_PORT": "3"})
+    c.load_toml("[server]\nport = 2\n", source: "file")
+    c.load_env("APP")
+    assert(c.get_int("server.port") == 3, "env beats the file")
+    c.set("server.port", 4)
+    assert(c.get_int("server.port") == 4)
+    assert(c.source("server.port") == "set")
+}
+
+branch test_env_name() {
+    assert(config.env_name("APP", "server.port") == "APP_SERVER_PORT")
+    assert(config.env_name("app", "log-level") == "APP_LOG_LEVEL")
+    assert(config.env_name("", "debug") == "DEBUG")
+}
+
+branch test_parse_bool() {
+    for t in ["true", "YES", " on ", "1"] {
+        assert(config.parse_bool(t) == good, t)
+    }
+    for f in ["false", "No", "OFF", "0"] {
+        assert(config.parse_bool(f) == bad, f)
+    }
+    assert(config.parse_bool("2") == none)
+}
+
+branch test_value_replaces_table_and_back() {
+    plant c = config.Config()
+    c.defaults({"db": {"host": "h", "port": 1}})
+    c.set("db", "postgres://x")
+    assert(c.get_str("db") == "postgres://x")
+    assert(not c.has("db.host"))
+    c.set("db", {"host": "h2"})
+    assert(c.get_str("db.host") == "h2")
+    assert(c.keys() == ["db.host"])
+}
+
+branch test_section_has_get_and_to_json() {
+    plant c = _with_env({:})
+    plant server = c.section("server")
+    assert(server.get_int("port") == 8080)
+    assert(server.keys() == ["host", "port", "tls"])
+    assert(c.has("server") and c.has("server.port") and not c.has("serv"))
+    assert(c.get("server").get("port").int() == 8080)
+    assert(c.get("missing").is_null())
+    plant text = json.stringify(c.to_json())
+    assert(text == "\{\"server\":\{\"host\":\"localhost\",\"port\":8080,\"tls\":false\},\"debug\":false,\"ratio\":0.5,\"name\":\"app\",\"tags\":[\"a\",\"b\"]\}", text)
+}
+
+branch test_require() {
+    plant c = _with_env({:})
+    c.require(["server.port", "name"])
+    plant e = test.throws(() => {
+        c.require(["server.port", "database.url", "api.token"])
+    })
+    assert(e is config.ConfigError)
+    assert(e.message == "config: missing required settings: database.url, api.token", e.message)
+}
+
+branch test_describe_hides_secrets() {
+    plant c = config.from_defaults({"db": {"password": "hunter2", "host": "h"}, "api_token": "abc"})
+    plant text = c.describe()
+    assert(text == "db.password = ***  (defaults)\ndb.host = \"h\"  (defaults)\napi_token = ***  (defaults)\n", text)
+}
+
+branch test_bad_layers_and_keys() {
+    plant c = config.Config()
+    plant e = test.throws(() => {
+        c.merge([1, 2], "x")
+    })
+    assert(e is ValueError)
+    plant d = test.throws(() => {
+        c.defaults({"a.b": 1})
+    })
+    assert(d is ValueError)
+    plant k = test.throws(() => {
+        c.set("a..b", 1)
+    })
+    assert(k is ValueError)
+    assert("{c}" == "Config(0 keys)")
+}
+
+branch test_real_environment_is_read_by_default() {
+    plant c = config.from_defaults({"path": "none"})
+    c.load_env("")
+    assert(c.get_str("path") != "none", "PATH is set when tests run")
+}

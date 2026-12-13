@@ -1,0 +1,393 @@
+## logger: structured logging. Each record has a time, a level, a message
+## and fields (key-value data), written as a line of text (logfmt style)
+## or of JSON, to standard error, standard output, a file, or memory.
+##
+## ```plum
+## seed logger
+## plant log = logger.Logger(level: logger.Level.Debug)
+## log.info("server started", {"port": 8080})
+## # 2026-12-13T10:00:00.000Z INFO  server started port=8080
+## ```
+
+seed fs
+seed io
+seed json
+seed math
+seed time
+
+## How important a record is, from least to most.
+kind Level {
+    Trace
+    Debug
+    Info
+    Warn
+    Error
+    ## Above every level: a logger at `Off` writes nothing.
+    Off
+}
+
+## How records are written.
+kind Format {
+    ## `TIME LEVEL [name] message key=value ...` (logfmt-style fields).
+    Text
+    ## One JSON object per line: time, level, logger, msg, then the fields.
+    Json
+}
+
+## Where a logger's lines go. Implement `write` to send them anywhere.
+trait Sink {
+    ## Write one line (without its line break).
+    branch write(line: str)
+}
+
+## Writes each line to standard error.
+tree StderrSink : Sink {
+    branch write(line: str) {
+        io.write_err(line + "\n")
+    }
+}
+
+## Writes each line to standard output.
+tree StdoutSink : Sink {
+    branch write(line: str) {
+        io.write(line + "\n")
+    }
+}
+
+## Appends each line to a file, which is made if it doesn't exist.
+tree FileSink : Sink {
+    ## The file's path.
+    path: str
+
+    branch write(line: str) {
+        fs.append(self.path, line + "\n")
+    }
+}
+
+## Keeps the lines in memory: for tests, or to show recent records.
+tree MemorySink : Sink {
+    ## The lines written, oldest first.
+    lines: list[str] = []
+    ## The most lines kept (the oldest go first); 0 for no limit.
+    limit: int = 0
+
+    branch write(line: str) {
+        self.lines.push(line)
+        if self.limit > 0 and len(self.lines) > self.limit {
+            self.lines.remove_at(0)
+        }
+    }
+
+    ## Forget every line.
+    branch clear() {
+        self.lines.clear()
+    }
+}
+
+## Writes each line to every one of `sinks`.
+tree MultiSink : Sink {
+    ## The sinks, in order.
+    sinks: list[Sink]
+
+    branch write(line: str) {
+        for s in self.sinks {
+            s.write(line)
+        }
+    }
+}
+
+branch _now() -> float => time.now()
+
+branch _stderr() -> Sink => StderrSink()
+
+## A logger. Records below `level` are skipped (cheaply: nothing is
+## formatted). `with` and `named` make child loggers that share the sink
+## and add fields or a name.
+tree Logger {
+    ## The least important level written.
+    level: Level = Level.Info
+    ## Text or JSON lines.
+    format: Format = Format.Text
+    ## Where the lines go.
+    sink: Sink = _stderr()
+    ## A name written with each record ("" for none); see `named`.
+    name: str = ""
+    ## Write the time with each record?
+    timestamps: bool = good
+    ## Times in UTC (with a Z), or local time without an offset.
+    utc: bool = good
+    ## Colour the level in text lines (ANSI escapes), for terminals.
+    color: bool = bad
+    ## The clock: `time.now` unless a test replaces it.
+    clock: () -> float = _now
+    _fields: map[str, Json] = {:}
+
+    ## Would a record at `level` be written?
+    branch enabled(level: Level) -> bool => level_rank(level) >= level_rank(self.level) and self.level != Level.Off and level != Level.Off
+
+    ## Write a record at `level` with `message` and `fields`, a map of
+    ## plain data (`{"user": "ada", "ms": 12}`); `none` for no fields.
+    branch log(level: Level, message: str, fields: Json = none) {
+        if not self.enabled(level) {
+            return
+        }
+        plant all = self._fields
+        if plant extra = fields.map() {
+            for k, v in extra {
+                all[k] = v
+            }
+        } else if not fields.is_null() {
+            all["fields"] = fields
+        }
+        plant line = match self.format {
+            Text => self._text(level, message, all)
+            Json => self._json(level, message, all)
+        }
+        self.sink.write(line)
+    }
+
+    ## A record at `Trace`.
+    branch trace(message: str, fields: Json = none) {
+        self.log(Level.Trace, message, fields)
+    }
+
+    ## A record at `Debug`.
+    branch debug(message: str, fields: Json = none) {
+        self.log(Level.Debug, message, fields)
+    }
+
+    ## A record at `Info`.
+    branch info(message: str, fields: Json = none) {
+        self.log(Level.Info, message, fields)
+    }
+
+    ## A record at `Warn`.
+    branch warn(message: str, fields: Json = none) {
+        self.log(Level.Warn, message, fields)
+    }
+
+    ## A record at `Error`.
+    branch error(message: str, fields: Json = none) {
+        self.log(Level.Error, message, fields)
+    }
+
+    ## A record at `Error` for a caught error: its message, with its tree
+    ## (`error_type`) and message (`error`) as fields.
+    branch exception(message: str, e: Error, fields: Json = none) {
+        plant all: map[str, Json] = {"error": e.message, "error_type": type_of(e)}
+        if plant extra = fields.map() {
+            for k, v in extra {
+                all[k] = v
+            }
+        }
+        self.log(Level.Error, message, all)
+    }
+
+    ## A child logger with `fields` added to every record (it shares the
+    ## sink, level and format as they are now). Fields given to a call
+    ## win over these.
+    branch with(fields: Json) -> Logger {
+        plant child = self._copy()
+        if plant extra = fields.map() {
+            for k, v in extra {
+                child._fields[k] = v
+            }
+        } else {
+            throw ValueError("logger.with: fields must be a map, not {fields.type_name()}")
+        }
+        return child
+    }
+
+    ## A child logger with a name: `name` alone, or `parent.name` when
+    ## this logger has one.
+    branch named(name: str) -> Logger {
+        plant child = self._copy()
+        child.name = if self.name == "" { name } else { self.name + "." + name }
+        return child
+    }
+
+    ## The fields every record of this logger carries.
+    branch fields() -> map[str, Json] => self._fields
+
+    branch _copy() -> Logger {
+        return Logger(self.level, self.format, self.sink, self.name, self.timestamps, self.utc, self.color, self.clock, self._fields)
+    }
+
+    branch _stamp() -> str => format_time(self.clock(), self.utc)
+
+    branch _text(level: Level, message: str, fields: map[str, Json]) -> str {
+        plant parts: list[str] = []
+        if self.timestamps {
+            parts.push(self._stamp())
+        }
+        plant label = level_name(level).upper().pad_end(5)
+        if self.color {
+            label = _colour(level) + label + "\u{1b}[0m"
+        }
+        parts.push(label)
+        if self.name != "" {
+            parts.push("[{self.name}]")
+        }
+        parts.push(_one_line(message))
+        for k, v in fields {
+            parts.push(_logfmt_key(k) + "=" + _logfmt_value(v))
+        }
+        return parts.join(" ")
+    }
+
+    branch _json(level: Level, message: str, fields: map[str, Json]) -> str {
+        plant record: map[str, Json] = {:}
+        if self.timestamps {
+            record["time"] = self._stamp()
+        }
+        record["level"] = level_name(level)
+        if self.name != "" {
+            record["logger"] = self.name
+        }
+        record["msg"] = message
+        for k, v in fields {
+            plant key = if k == "time" or k == "level" or k == "logger" or k == "msg" { "fields." + k } else { k }
+            record[key] = v
+        }
+        return _stringify(record)
+    }
+}
+
+## The level's name in small letters: "trace", "debug", "info", "warn",
+## "error" or "off".
+branch level_name(level: Level) -> str => match level {
+    Trace => "trace"
+    Debug => "debug"
+    Info => "info"
+    Warn => "warn"
+    Error => "error"
+    Off => "off"
+}
+
+## The level's place in the order: 0 for Trace up to 5 for Off.
+branch level_rank(level: Level) -> int => match level {
+    Trace => 0
+    Debug => 1
+    Info => 2
+    Warn => 3
+    Error => 4
+    Off => 5
+}
+
+## The level named `text` (any case; "warning" is Warn, "err" Error), for
+## reading a level from configuration or `LOG_LEVEL`. Throws a
+## `ValueError` for any other text.
+branch parse_level(text: str) -> Level {
+    plant t = text.trim().lower()
+    if t == "trace" {
+        return Level.Trace
+    }
+    if t == "debug" {
+        return Level.Debug
+    }
+    if t == "info" {
+        return Level.Info
+    }
+    if t == "warn" or t == "warning" {
+        return Level.Warn
+    }
+    if t == "error" or t == "err" {
+        return Level.Error
+    }
+    if t == "off" or t == "none" {
+        return Level.Off
+    }
+    throw ValueError("logger: '{text}' isn't a level: use trace, debug, info, warn, error or off")
+}
+
+## A time as `logger` writes it: ISO 8601 with milliseconds,
+## `2026-12-13T10:00:00.123Z` in UTC, or local time without the Z.
+branch format_time(t: float, utc: bool = good) -> str {
+    plant whole = _floor(t)
+    plant ms = int((t - float(whole)) * 1000.0)
+    if ms > 999 {
+        ms = 999
+    }
+    plant base = time.format(float(whole), "%Y-%m-%dT%H:%M:%S", utc: utc)
+    plant zone = if utc { "Z" } else { "" }
+    return base + "." + str(ms).pad_start(3, "0") + zone
+}
+
+## A logger writing text lines to standard error, at `level`.
+branch to_stderr(level: Level = Level.Info) -> Logger => Logger(level)
+
+## A logger appending lines to the file `path`, at `level`, in `format`.
+branch to_file(path: str, level: Level = Level.Info, format: Format = Format.Json) -> Logger {
+    return Logger(level, format, FileSink(path))
+}
+
+branch _floor(x: float) -> int {
+    plant n = int(x)
+    if float(n) > x {
+        return n - 1
+    }
+    return n
+}
+
+branch _colour(level: Level) -> str => match level {
+    Trace => "\u{1b}[90m"
+    Debug => "\u{1b}[36m"
+    Info => "\u{1b}[32m"
+    Warn => "\u{1b}[33m"
+    Error => "\u{1b}[31m"
+    Off => ""
+}
+
+# Messages are one line each, so a record never splits.
+branch _one_line(s: str) -> str => s.replace("\r", "\\r").replace("\n", "\\n")
+
+branch _logfmt_key(k: str) -> str {
+    plant out = ""
+    for ch in k.chars() {
+        out += if ch == " " or ch == "=" or ch == "\"" { "_" } else { ch }
+    }
+    return if out == "" { "_" } else { out }
+}
+
+branch _logfmt_value(v: Json) -> str {
+    if plant s = v.str() {
+        if s == "" or s.contains(" ") or s.contains("=") or s.contains("\"") or s.contains("\n") or s.contains("\\") or s.contains("\t") {
+            return json.stringify(s)
+        }
+        return s
+    }
+    return _stringify(v)
+}
+
+# JSON has no NAN or infinity: such numbers are written as text, "nan",
+# "inf" or "-inf", instead of failing the log call.
+branch _stringify(v: Json) -> str {
+    try {
+        return json.stringify(v)
+    } catch e: ValueError {
+        return json.stringify(_finite(v))
+    }
+}
+
+branch _finite(v: Json) -> Json {
+    plant t = v.type_name()
+    if t == "number" and v.int() == none {
+        plant f = v.float() ?? 0.0
+        if not math.is_finite(f) {
+            return str(f)
+        }
+    } else if t == "list" {
+        plant items: list[Json] = []
+        for x in v.list() ?? [] {
+            items.push(_finite(x))
+        }
+        return items
+    } else if t == "object" {
+        plant m: map[str, Json] = {:}
+        for k, x in v.map() ?? {:} {
+            m[k] = _finite(x)
+        }
+        return m
+    }
+    return v
+}

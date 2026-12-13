@@ -1,0 +1,10 @@
+[package]
+name = "logger"
+version = "1.0.0"
+entry = "logger.plum"
+description = "Structured logging: levels, fields, child loggers, text (logfmt) or JSON lines, to standard error, standard output, a file, memory or a sink of your own"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["logging", "log", "structured-logging", "json", "logfmt"]
+plum = ">=2.3"

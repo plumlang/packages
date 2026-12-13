@@ -1,0 +1,10 @@
+[package]
+name = "cron"
+version = "1.0.0"
+entry = "cron.plum"
+description = "Cron expressions: parse the five fields (ranges, steps, lists, names, macros) and find the next run times, in UTC or a fixed offset"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["cron", "crontab", "schedule", "scheduler", "time"]
+plum = ">=2.3"
