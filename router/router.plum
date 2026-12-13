@@ -1,0 +1,558 @@
+## router: Express- and Sinatra-style routing for `net.http`.
+##
+## Routes with typed, optional and wildcard parameters, groups that share a
+## prefix and middleware, `404` and `405` (with `Allow`) answers, automatic
+## `HEAD` and `OPTIONS`, errors as JSON, and helpers for JSON APIs.
+##
+##     seed router
+##     plant r = router.Router()
+##     r.get("/users/:id<int>", (req) => http.json({"id": router.param_int(req, "id")}))
+##     r.listen(8080)
+
+seed net.http
+seed json
+seed io
+seed url
+
+## An error that becomes an HTTP response: throw it from a handler or a
+## middleware, `throw router.HttpError("no such user", 404)`.
+tree HttpError : Error {
+    ## The response's status.
+    status: int
+}
+
+tree _Part {
+    # 0 a literal, 1 a parameter, 2 a wildcard (the rest of the path)
+    form: int
+    text: str
+    constraint: str = ""
+    optional: bool = bad
+}
+
+tree _Route {
+    method: str
+    pattern: str
+    parts: list[_Part]
+    handler: (http.Request) -> http.Response
+}
+
+tree _Entry {
+    route: _Route? = none
+    child: Router? = none
+}
+
+# What a lookup found: the route (or none), its parameters, the middleware
+# around it, and the methods the path has, for 405 and OPTIONS.
+tree _Found {
+    route: _Route? = none
+    params: map[str, str] = {:}
+    middleware: list[(http.Request, (http.Request) -> http.Response) -> http.Response] = []
+    methods: list[str] = []
+}
+
+root _CONSTRAINTS = ["int", "alpha", "alnum", "slug", "uuid", "hex"]
+
+## The answer for a path that matches no route: `404` with a JSON body.
+branch default_not_found(req: http.Request) -> http.Response {
+    return error_response(404, "no route for {req.method} {req.path}")
+}
+
+## What went wrong in a handler, for `on_error`.
+tree Failure {
+    ## The status it stands for: an `HttpError`'s own, else 500.
+    status: int
+    ## The error's message.
+    message: str
+    ## The error's tree, as `type_of` gives it: `"HttpError"`, `"KeyError"`.
+    error_type: str
+}
+
+## The answer for an error a handler throws: its status and message for
+## an `HttpError`, else `500` (the message isn't shown to the client).
+branch default_on_error(req: http.Request, f: Failure) -> http.Response {
+    if f.status == 500 and f.error_type != "HttpError" {
+        return error_response(f.status, "internal server error")
+    }
+    return error_response(f.status, f.message)
+}
+
+## The status an error stands for: an `HttpError`'s own, else 500.
+branch status_of(e: Error) -> int {
+    # Plumlang 2.3 has no downcast; a typed catch reads the field.
+    try {
+        throw e
+    } catch he: HttpError {
+        return he.status
+    } catch other {
+        return 500
+    }
+}
+
+branch _no_setup(r: Router) {}
+
+## A set of routes. Groups (`group`) are routers too.
+tree Router {
+    ## Treat `/users/` and `/users` as different paths? By default a
+    ## trailing `/` is ignored.
+    strict_slash: bool = bad
+    ## Print errors handlers throw (other than `HttpError`) to standard error.
+    log_errors: bool = good
+    ## The answer when no route matches (only the top router's is used).
+    not_found: (http.Request) -> http.Response = default_not_found
+    ## The answer when a handler throws (only the top router's is used).
+    on_error: (http.Request, Failure) -> http.Response = default_on_error
+    _prefix: list[_Part] = []
+    _entries: list[_Entry] = []
+    _middleware: list[(http.Request, (http.Request) -> http.Response) -> http.Response] = []
+
+    ## Add a route: `handler` answers `method` requests whose path matches
+    ## `pattern`. Patterns are `/`-separated parts: `users` (a literal),
+    ## `:id` (a parameter), `:id<int>` (one that must be an int; also
+    ## `alpha`, `alnum`, `slug`, `uuid`, `hex`), `:page?` (optional, only at
+    ## the end) and `*` or `*rest` (the rest of the path, last). Routes are
+    ## tried in the order they were added. A bad pattern is a `ValueError`.
+    branch route(method: str, pattern: str, handler: (http.Request) -> http.Response) {
+        plant parts = self._prefix + compile_pattern(pattern)
+        _check_names(parts, pattern)
+        self._entries.push(_Entry(route: _Route(method.upper(), pattern, parts, handler)))
+    }
+
+    ## A `GET` route (it answers `HEAD` too).
+    branch get(pattern: str, handler: (http.Request) -> http.Response) {
+        self.route("GET", pattern, handler)
+    }
+    ## A `POST` route.
+    branch post(pattern: str, handler: (http.Request) -> http.Response) {
+        self.route("POST", pattern, handler)
+    }
+    ## A `PUT` route.
+    branch put(pattern: str, handler: (http.Request) -> http.Response) {
+        self.route("PUT", pattern, handler)
+    }
+    ## A `PATCH` route.
+    branch patch(pattern: str, handler: (http.Request) -> http.Response) {
+        self.route("PATCH", pattern, handler)
+    }
+    ## A `DELETE` route.
+    branch delete(pattern: str, handler: (http.Request) -> http.Response) {
+        self.route("DELETE", pattern, handler)
+    }
+    ## An `OPTIONS` route (without one, `OPTIONS` is answered with `Allow`).
+    branch options(pattern: str, handler: (http.Request) -> http.Response) {
+        self.route("OPTIONS", pattern, handler)
+    }
+    ## A route for every method.
+    branch any(pattern: str, handler: (http.Request) -> http.Response) {
+        self.route("*", pattern, handler)
+    }
+
+    ## Middleware, `(req, next) => ...`, run around every route of this
+    ## router and its groups, in the order added (the first is outermost).
+    ## The top router's middleware also runs around `404`, `405` and
+    ## `OPTIONS` answers. It applies to routes added before it, too.
+    branch use(m: (http.Request, (http.Request) -> http.Response) -> http.Response) {
+        self._middleware.push(m)
+    }
+
+    ## A group of routes under `prefix` (which may have parameters), with
+    ## middleware of its own on top of this router's. `setup` adds its
+    ## routes; the group is also returned, to add more later.
+    branch group(prefix: str, setup: (Router) -> none = _no_setup) -> Router {
+        plant child = Router(strict_slash: self.strict_slash)
+        child._prefix = self._prefix + compile_pattern(prefix)
+        for p in child._prefix {
+            if p.form == 2 or p.optional {
+                throw ValueError("router: a group prefix can't have a wildcard or optional part: '{prefix}'")
+            }
+        }
+        self._entries.push(_Entry(child: child))
+        setup(child)
+        return child
+    }
+
+    # Find the route for a method and path parts, collecting middleware.
+    branch _find(method: str, segs: list[str], outer: list[(http.Request, (http.Request) -> http.Response) -> http.Response], found: _Found) {
+        plant chain = outer + self._middleware
+        for e in self._entries {
+            if found.route != none {
+                return
+            }
+            if plant r = e.route {
+                if plant params = match_parts(r.parts, segs) {
+                    if not found.methods.contains(r.method) {
+                        found.methods.push(r.method)
+                    }
+                    if r.method == method or r.method == "*" or (r.method == "GET" and method == "HEAD") {
+                        found.route = r
+                        found.params = params
+                        found.middleware = chain
+                    }
+                }
+            }
+            if plant c = e.child {
+                c._find(method, segs, chain, found)
+            }
+        }
+    }
+
+    ## The response to a request: the matching route's handler inside its
+    ## middleware, or `404`, `405` or an `OPTIONS` answer. Errors thrown
+    ## become responses through `on_error`. Use it in tests, or to put the
+    ## router inside another server.
+    branch handle(req: http.Request) -> http.Response {
+        plant found = _Found()
+        self._find(req.method, split_path(req.path, self.strict_slash), [], found)
+        plant last: (http.Request) -> http.Response = self.not_found
+        plant chain = self._middleware
+        if plant r = found.route {
+            req.params = found.params
+            last = r.handler
+            chain = found.middleware
+        } else if len(found.methods) > 0 {
+            plant allow = allow_header(found.methods)
+            if req.method == "OPTIONS" {
+                last = (q: http.Request) => http.Response(204, "", {"allow": allow})
+            } else {
+                last = (q: http.Request) => error_response(405, "{q.method} isn't allowed here; use {allow}").with_header("allow", allow)
+            }
+        }
+        plant next = last
+        for i in 0..len(chain) {
+            plant m = chain[len(chain) - 1 - i]
+            plant inner = next
+            next = (q: http.Request) => m(q, inner)
+        }
+        try {
+            return next(req)
+        } catch e {
+            if self.log_errors and not (e is HttpError) {
+                io.write_err("router: {req.method} {req.path}: {type_of(e)}: {e.message}\n")
+            }
+            return self.on_error(req, Failure(status_of(e), e.message, type_of(e)))
+        }
+    }
+
+    ## Middleware that puts this router inside an `http.server()`:
+    ## `app.use(r.middleware())`. Requests that match no route of this
+    ## router go on to the server's own routes and static files.
+    branch middleware() -> (http.Request, (http.Request) -> http.Response) -> http.Response {
+        return (req: http.Request, next: (http.Request) -> http.Response) => {
+            plant found = _Found()
+            self._find(req.method, split_path(req.path, self.strict_slash), [], found)
+            if found.route == none and len(found.methods) == 0 {
+                return next(req)
+            }
+            return self.handle(req)
+        }
+    }
+
+    ## An `http.server()` that answers every request with this router.
+    branch server() -> http.Server {
+        plant app = http.server()
+        app.use((req: http.Request, next: (http.Request) -> http.Response) => self.handle(req))
+        return app
+    }
+
+    ## Serve in the background, as `http.Server.start` does; the port (0 picks a free one).
+    branch start(port: int = 8080, host: str = "0.0.0.0") -> int {
+        return self.server().start(port, host: host)
+    }
+
+    ## Serve until the program ends, as `http.Server.listen` does.
+    branch listen(port: int = 8080, host: str = "0.0.0.0") {
+        self.server().listen(port, host: host)
+    }
+
+    ## Every route, as `METHOD /pattern` with its group prefixes, in order.
+    branch routes() -> list[str] {
+        plant out: list[str] = []
+        for e in self._entries {
+            if plant r = e.route {
+                out.push("{r.method} {pattern_text(r.parts)}")
+            }
+            if plant c = e.child {
+                out = out + c.routes()
+            }
+        }
+        return out
+    }
+}
+
+# ------------------------------------------------------------------
+# Patterns
+# ------------------------------------------------------------------
+
+## A path's parts: `/users/7/` gives `["users", "7"]` (and `["users",
+## "7", ""]` with `strict_slash`). `/` gives `[]`.
+branch split_path(path: str, strict_slash: bool = bad) -> list[str] {
+    plant parts = path.split("/")
+    plant out: list[str] = []
+    for i in 0..len(parts) {
+        if i == 0 and parts[i] == "" {
+            continue
+        }
+        if i == len(parts) - 1 and parts[i] == "" and not strict_slash {
+            continue
+        }
+        out.push(parts[i])
+    }
+    return out
+}
+
+## A pattern's parts, checked. A `ValueError` says what is wrong.
+branch compile_pattern(pattern: str) -> list[_Part] {
+    if pattern != "" and not pattern.starts_with("/") {
+        throw ValueError("router: a pattern starts with '/': '{pattern}'")
+    }
+    plant out: list[_Part] = []
+    plant texts = split_path(pattern, bad)
+    for i in 0..len(texts) {
+        plant t = texts[i]
+        plant last = i == len(texts) - 1
+        if t.starts_with("*") {
+            if not last {
+                throw ValueError("router: a wildcard must be the last part: '{pattern}'")
+            }
+            plant name = if t == "*" { "*" } else { t[1..len(t)] }
+            out.push(_Part(2, name))
+        } else if t.starts_with(":") {
+            plant spec = t[1..len(t)]
+            plant optional = spec.ends_with("?")
+            if optional {
+                spec = spec[0..len(spec) - 1]
+            }
+            plant constraint = ""
+            if plant lt = spec.find("<") {
+                if not spec.ends_with(">") {
+                    throw ValueError("router: '{t}' has a '<' without a '>': '{pattern}'")
+                }
+                constraint = spec[lt + 1..len(spec) - 1]
+                spec = spec[0..lt]
+                if not _CONSTRAINTS.contains(constraint) {
+                    throw ValueError("router: unknown parameter type '{constraint}' in '{pattern}'; use one of {_CONSTRAINTS.join(", ")}")
+                }
+            }
+            if spec == "" {
+                throw ValueError("router: a parameter needs a name: '{pattern}'")
+            }
+            out.push(_Part(1, spec, constraint, optional))
+        } else {
+            if len(out) > 0 and out[len(out) - 1].optional {
+                throw ValueError("router: optional parameters must come last: '{pattern}'")
+            }
+            out.push(_Part(0, t))
+        }
+        if len(out) >= 2 and out[len(out) - 2].optional and not out[len(out) - 1].optional and out[len(out) - 1].form != 2 {
+            throw ValueError("router: optional parameters must come last: '{pattern}'")
+        }
+    }
+    return out
+}
+
+branch _check_names(parts: list[_Part], pattern: str) {
+    plant seen: list[str] = []
+    for p in parts {
+        if p.form != 0 {
+            if seen.contains(p.text) {
+                throw ValueError("router: the parameter '{p.text}' comes twice in '{pattern}' (with its group's prefix)")
+            }
+            seen.push(p.text)
+        }
+    }
+}
+
+## Does `value` pass a parameter type (`int`, `alpha`, ...)?
+branch passes(value: str, constraint: str) -> bool {
+    if value == "" {
+        return bad
+    }
+    return match constraint {
+        "" => good
+        "int" => (value.starts_with("-") and len(value) > 1 and value[1..len(value)].is_digit()) or value.is_digit()
+        "alpha" => value.is_alpha()
+        "alnum" => _all(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        "slug" => _all(value, "abcdefghijklmnopqrstuvwxyz0123456789-_")
+        "hex" => _all(value, "0123456789abcdefABCDEF")
+        "uuid" => len(value) == 36 and _all(value.replace("-", ""), "0123456789abcdefABCDEF") and value.count("-") == 4 and value[8] == "-" and value[13] == "-" and value[18] == "-" and value[23] == "-"
+        else => bad
+    }
+}
+
+branch _all(value: str, allowed: str) -> bool {
+    for ch in value.chars() {
+        if not allowed.contains(ch) {
+            return bad
+        }
+    }
+    return good
+}
+
+## The parameters if `parts` matches the path parts `segs`, else none.
+## Parameter values are percent-decoded.
+branch match_parts(parts: list[_Part], segs: list[str]) -> map[str, str]? {
+    plant params: map[str, str] = {:}
+    plant j = 0
+    for p in parts {
+        if p.form == 2 {
+            plant rest: list[str] = []
+            while j < len(segs) {
+                rest.push(segs[j])
+                j += 1
+            }
+            params[p.text] = url.decode(rest.join("/"))
+            return params
+        }
+        if j >= len(segs) {
+            if p.optional {
+                continue
+            }
+            return none
+        }
+        plant seg = segs[j]
+        if p.form == 0 {
+            if seg != p.text {
+                return none
+            }
+        } else {
+            plant value = url.decode(seg)
+            if not passes(value, p.constraint) {
+                return none
+            }
+            params[p.text] = value
+        }
+        j += 1
+    }
+    if j != len(segs) {
+        return none
+    }
+    return params
+}
+
+## Parts back to a pattern's text.
+branch pattern_text(parts: list[_Part]) -> str {
+    plant out: list[str] = []
+    for p in parts {
+        if p.form == 0 {
+            out.push(p.text)
+        } else if p.form == 2 {
+            out.push(if p.text == "*" { "*" } else { "*" + p.text })
+        } else {
+            plant c = if p.constraint == "" { "" } else { "<" + p.constraint + ">" }
+            plant q = if p.optional { "?" } else { "" }
+            out.push(":" + p.text + c + q)
+        }
+    }
+    return "/" + out.join("/")
+}
+
+## The `Allow` header for a path's methods: `GET` brings `HEAD`, and
+## `OPTIONS` is always there.
+branch allow_header(methods: list[str]) -> str {
+    plant all: list[str] = []
+    if methods.contains("*") {
+        return "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"
+    }
+    for m in methods {
+        if not all.contains(m) {
+            all.push(m)
+        }
+        if m == "GET" and not all.contains("HEAD") {
+            all.push("HEAD")
+        }
+    }
+    if not all.contains("OPTIONS") {
+        all.push("OPTIONS")
+    }
+    return all.join(", ")
+}
+
+# ------------------------------------------------------------------
+# Helpers for handlers
+# ------------------------------------------------------------------
+
+## A JSON error response: `{"error": message, "status": status}`.
+branch error_response(status: int, message: str) -> http.Response {
+    return http.json({"error": message, "status": status}, status: status)
+}
+
+## A route chained with its own middleware: `r.get("/admin",
+## router.chain([auth], handler))`. The first middleware is outermost.
+branch chain(middleware: list[(http.Request, (http.Request) -> http.Response) -> http.Response], handler: (http.Request) -> http.Response) -> (http.Request) -> http.Response {
+    plant next = handler
+    for i in 0..len(middleware) {
+        plant m = middleware[len(middleware) - 1 - i]
+        plant inner = next
+        next = (q: http.Request) => m(q, inner)
+    }
+    return next
+}
+
+## A route parameter as an int; an `HttpError` 400 if it isn't one.
+branch param_int(req: http.Request, name: str) -> int {
+    plant text = req.params.get(name) ?? ""
+    plant n = try int(text)
+    if plant v = n {
+        return v
+    }
+    throw HttpError("the parameter '{name}' must be a whole number, not '{text}'", 400)
+}
+
+## A query parameter as an int, `fallback` if it is missing; an
+## `HttpError` 400 if it isn't a whole number.
+branch query_int(req: http.Request, name: str, fallback: int) -> int {
+    if plant text = req.query.get(name) {
+        plant n = try int(text.trim())
+        if plant v = n {
+            return v
+        }
+        throw HttpError("the query parameter '{name}' must be a whole number, not '{text}'", 400)
+    }
+    return fallback
+}
+
+## The request's body as JSON. An `HttpError` 415 if it says it is
+## another type, 400 if it is empty or isn't valid JSON.
+branch json_body(req: http.Request) -> Json {
+    if plant ct = req.header("content-type") {
+        if not ct.lower().contains("json") {
+            throw HttpError("the body must be JSON (content-type: application/json), not {ct}", 415)
+        }
+    }
+    if req.body.trim() == "" {
+        throw HttpError("the request has no body; send JSON", 400)
+    }
+    try {
+        return json.parse(req.body)
+    } catch e: ParseError {
+        throw HttpError("the body isn't valid JSON: {e.message}", 400)
+    }
+}
+
+## Check that a JSON object has every field in `fields`; an `HttpError`
+## 400 naming the missing ones if not, or if it isn't an object.
+branch require_fields(body: Json, fields: list[str]) {
+    if body.type_name() != "object" {
+        throw HttpError("the body must be a JSON object", 400)
+    }
+    plant missing: list[str] = []
+    for f in fields {
+        if body.get(f).is_null() {
+            missing.push(f)
+        }
+    }
+    if len(missing) > 0 {
+        throw HttpError("missing field{if len(missing) == 1 { "" } else { "s" }}: {missing.join(", ")}", 400)
+    }
+}
+
+## `201 Created` with a JSON body, and a `Location` header if given.
+branch created(value: Json, location: str = "") -> http.Response {
+    plant res = http.json(value, status: 201)
+    if location != "" {
+        res.headers["location"] = location
+    }
+    return res
+}
+
+## `204 No Content`.
+branch no_content() -> http.Response => http.Response(204, "", {:})

@@ -1,0 +1,14 @@
+## Serve the folder `public` (made here with one page) on port 8080, with
+## an API route beside it. Run it with `plum run .`.
+
+seed net.http
+seed fs
+seed ./static_files
+
+fs.make_dir("public")
+fs.write("public/index.html", "<h1>Hello from static-files</h1>\n")
+
+plant app = http.server()
+app.use(static_files.middleware("/", "public", static_files.Options(max_age: 3600)))
+app.get("/api/time", (req) => http.json({"ok": good}))
+app.listen(8080)

@@ -1,0 +1,273 @@
+seed test
+seed fs
+seed hex
+seed uuid
+seed net
+seed net.http
+seed ./static_files
+
+# A folder of files for each test, under the system's temporary directory:
+#   ROOT/secret.txt          outside the served folder
+#   ROOT/site/index.html
+#   ROOT/site/app.js
+#   ROOT/site/logo.png       binary
+#   ROOT/site/.env           hidden
+#   ROOT/site/docs/index.html
+#   ROOT/site/empty/         a directory without an index
+#   ROOT/site/a b+c.txt
+
+tree Site {
+    top: str
+    dir: str
+}
+
+root PNG_HEX = "89504e470d0a1a0a0000ff00fe"
+
+branch _site() -> Site {
+    plant top = fs.temp_dir() + "/static-files-test-" + uuid.v4()
+    plant dir = top + "/site"
+    fs.make_dir(top)
+    fs.make_dir(dir)
+    fs.make_dir(dir + "/docs")
+    fs.make_dir(dir + "/empty")
+    fs.write(top + "/secret.txt", "TOP SECRET")
+    fs.write(dir + "/index.html", "<h1>home</h1>")
+    fs.write(dir + "/app.js", "console.log(1)")
+    fs.write(dir + "/logo.png", hex.decode(PNG_HEX))
+    fs.write(dir + "/.env", "PASSWORD=x")
+    fs.write(dir + "/docs/index.html", "<h1>docs</h1>")
+    fs.write(dir + "/a b+c.txt", "spaces")
+    return Site(top, dir)
+}
+
+branch _remove_all(path: str) {
+    if fs.is_dir(path) {
+        for name in fs.list(path) {
+            _remove_all(path + "/" + name)
+        }
+    }
+    fs.remove(path)
+}
+
+branch _get(path: str, headers: map[str, str] = {:}, method: str = "GET") -> http.Request {
+    plant req = http.Request(method, path)
+    for k, v in headers {
+        req.headers[k] = v
+    }
+    return req
+}
+
+branch _serve(s: Site, path: str, headers: map[str, str] = {:}, options: static_files.Options = static_files.Options()) -> http.Response {
+    return static_files.serve(s.dir, path, _get(path, headers), options)
+}
+
+# ---- safety ----
+
+branch test_safe_parts_refuses_traversal() {
+    for p in ["/../secret.txt", "/a/../../x", "/%2e%2e/secret.txt", "/%2E%2E%2Fsecret.txt", "/..\\secret.txt", "/a%5c..%5cb", "/./x", "/c:/windows", "/x%00.txt", "/.env", "/.git/config"] {
+        assert(static_files.safe_parts(p) == none, "'{p}' must be refused")
+    }
+    assert(static_files.safe_parts("//a///b/") == ["a", "b"], "empty parts are skipped")
+    assert(static_files.safe_parts("/a%20b+c.txt") == ["a b+c.txt"], "decoded once, + kept")
+    assert(static_files.safe_parts("/.well-known/x", dotfiles: good) == [".well-known", "x"], "dotfiles allowed")
+    assert(static_files.safe_parts("/%252e%252e/x") == ["%2e%2e", "x"], "decoded only once")
+}
+
+branch test_traversal_never_reads_outside() {
+    plant s = _site()
+    for p in ["/../secret.txt", "/%2e%2e/secret.txt", "/docs/../../secret.txt", "/..%2fsecret.txt"] {
+        plant res = _serve(s, p)
+        assert(res.status == 404 and not res.body.contains("SECRET"), "{p}: {res} {res.body}")
+    }
+    _remove_all(s.top)
+}
+
+branch test_hidden_files() {
+    plant s = _site()
+    assert(_serve(s, "/.env").status == 404, "hidden by default")
+    plant shown = _serve(s, "/.env", options: static_files.Options(dotfiles: good))
+    assert(shown.status == 200 and shown.body == "PASSWORD=x", "allowed: {shown}")
+    _remove_all(s.top)
+}
+
+# ---- files ----
+
+branch test_serves_files_with_types() {
+    plant s = _site()
+    plant js = _serve(s, "/app.js")
+    assert(js.status == 200 and js.body == "console.log(1)", "js: {js}")
+    assert(js.header("content-type") == "text/javascript; charset=utf-8", "type {js.header("content-type")}")
+    assert(js.header("x-content-type-options") == "nosniff", "nosniff")
+    assert(js.header("cache-control") == "no-cache", "default cache-control")
+    plant png = _serve(s, "/logo.png")
+    assert(hex.encode(png.body) == PNG_HEX, "binary intact: {hex.encode(png.body)}")
+    assert(png.header("content-type") == "image/png", "png type")
+    assert(_serve(s, "/a%20b+c.txt").body == "spaces", "escaped name")
+    assert(_serve(s, "/missing.txt").status == 404, "missing")
+    _remove_all(s.top)
+}
+
+branch test_content_types() {
+    assert(static_files.content_type("A.HTML") == "text/html; charset=utf-8", "case")
+    assert(static_files.content_type("x.woff2") == "font/woff2", "font")
+    assert(static_files.content_type("Makefile") == "application/octet-stream", "no extension")
+    assert(static_files.content_type("x.weird") == "application/octet-stream", "unknown")
+    assert(static_files.content_type("x.md", {"md": "text/x-md"}) == "text/x-md", "extra wins")
+}
+
+branch test_directories() {
+    plant s = _site()
+    plant home = _serve(s, "/")
+    assert(home.status == 200 and home.body == "<h1>home</h1>", "index: {home}")
+    plant redirect = static_files.serve(s.dir, "/docs", _get("/docs"))
+    assert(redirect.status == 301 and redirect.header("location") == "/docs/", "redirect: {redirect} {redirect.headers}")
+    assert(_serve(s, "/docs/").body == "<h1>docs</h1>", "docs index")
+    assert(_serve(s, "/empty/").status == 404, "no index, no listing")
+    assert(_serve(s, "/docs", options: static_files.Options(redirect_dirs: bad)).body == "<h1>docs</h1>", "no redirect")
+    assert(_serve(s, "/", options: static_files.Options(index: "")).status == 404, "no index file")
+    _remove_all(s.top)
+}
+
+branch test_methods() {
+    plant s = _site()
+    plant post = static_files.serve(s.dir, "/app.js", _get("/app.js", method: "POST"))
+    assert(post.status == 405 and post.header("allow") == "GET, HEAD", "post: {post}")
+    plant head = static_files.serve(s.dir, "/app.js", _get("/app.js", method: "HEAD"))
+    assert(head.status == 200, "head")
+    _remove_all(s.top)
+}
+
+branch test_spa_fallback() {
+    plant s = _site()
+    plant o = static_files.Options(fallback: "index.html")
+    assert(_serve(s, "/users/42", options: o).body == "<h1>home</h1>", "a route falls back")
+    assert(_serve(s, "/missing.js", options: o).status == 404, "a missing file doesn't")
+    assert(_serve(s, "/../secret", options: o).status == 404, "an unsafe path doesn't")
+    _remove_all(s.top)
+}
+
+# ---- caching ----
+
+branch test_etag_and_304() {
+    plant s = _site()
+    plant first = _serve(s, "/app.js")
+    plant tag = first.header("etag") ?? ""
+    assert(tag.starts_with("\"") and len(tag) == 34, "etag {tag}")
+    plant again = _serve(s, "/app.js", {"if-none-match": tag})
+    assert(again.status == 304 and again.body == "", "304: {again}")
+    assert(again.header("etag") == tag, "304 keeps the etag")
+    assert(_serve(s, "/app.js", {"if-none-match": "\"other\", W/{tag}"}).status == 304, "weak and lists")
+    assert(_serve(s, "/app.js", {"if-none-match": "*"}).status == 304, "star")
+    assert(_serve(s, "/app.js", {"if-none-match": "\"other\""}).status == 200, "another tag")
+    fs.write(s.dir + "/app.js", "console.log(2)")
+    assert(_serve(s, "/app.js", {"if-none-match": tag}).status == 200, "changed content, new tag")
+    plant no_tag = _serve(s, "/app.js", options: static_files.Options(etag: bad))
+    assert(no_tag.header("etag") == none, "etag off")
+    _remove_all(s.top)
+}
+
+branch test_cache_control() {
+    plant s = _site()
+    assert(_serve(s, "/app.js", options: static_files.Options(max_age: 60)).header("cache-control") == "public, max-age=60", "max age")
+    plant forever = _serve(s, "/app.js", options: static_files.Options(max_age: 31536000, immutable: good))
+    assert(forever.header("cache-control") == "public, max-age=31536000, immutable", "immutable")
+    _remove_all(s.top)
+}
+
+# ---- ranges ----
+
+branch test_parse_range() {
+    plant r = static_files.parse_range("bytes=0-3", 10) ?? static_files.ByteRange(-1, -1)
+    assert(r.start == 0 and r.end == 3, "0-3")
+    plant open_end = static_files.parse_range("bytes=7-", 10) ?? static_files.ByteRange(-1, -1)
+    assert(open_end.start == 7 and open_end.end == 9, "7-")
+    plant suffix = static_files.parse_range("bytes=-4", 10) ?? static_files.ByteRange(-1, -1)
+    assert(suffix.start == 6 and suffix.end == 9, "-4")
+    plant big_suffix = static_files.parse_range("bytes=-40", 10) ?? static_files.ByteRange(-1, -1)
+    assert(big_suffix.start == 0, "a suffix longer than the file")
+    plant clipped = static_files.parse_range("bytes=5-100", 10) ?? static_files.ByteRange(-1, -1)
+    assert(clipped.end == 9, "the end is clipped")
+    for h in ["items=0-1", "bytes=0-1,3-4", "bytes=a-b", "bytes=5-2", "bytes=-", "bytes=1"] {
+        assert(static_files.parse_range(h, 10) == none, "'{h}' is not served as a range")
+    }
+    for h in ["bytes=10-", "bytes=-0"] {
+        plant e = test.throws(() => {
+            static_files.parse_range(h, 10)
+        })
+        assert(e is ValueError, "'{h}': got {type_of(e)}")
+    }
+}
+
+branch test_range_responses() {
+    plant s = _site()
+    plant part = _serve(s, "/logo.png", {"range": "bytes=1-3"})
+    assert(part.status == 206 and part.body == "PNG", "206: {part} {part.body}")
+    assert(part.header("content-range") == "bytes 1-3/13", "content-range {part.header("content-range")}")
+    plant bin = _serve(s, "/logo.png", {"range": "bytes=-3"})
+    assert(hex.encode(bin.body) == "ff00fe", "binary tail {hex.encode(bin.body)}")
+    plant past = _serve(s, "/logo.png", {"range": "bytes=50-"})
+    assert(past.status == 416 and past.header("content-range") == "bytes */13", "416: {past}")
+    plant tag = _serve(s, "/logo.png").header("etag") ?? ""
+    assert(_serve(s, "/logo.png", {"range": "bytes=0-1", "if-range": tag}).status == 206, "if-range matches")
+    assert(_serve(s, "/logo.png", {"range": "bytes=0-1", "if-range": "\"old\""}).status == 200, "if-range differs: whole file")
+    assert(_serve(s, "/logo.png", {"range": "bytes=0-1"}, static_files.Options(ranges: bad)).status == 200, "ranges off")
+    _remove_all(s.top)
+}
+
+branch test_byte_slice_of_multibyte_text() {
+    plant text = "h\u{e9}llo"
+    assert(static_files.byte_slice(text, 1, 2) == "\u{e9}", "two bytes of one character")
+    assert(static_files.byte_slice(text, 0, 0) == "h", "first byte")
+}
+
+# ---- handler and middleware ----
+
+branch test_handler_with_prefix() {
+    plant s = _site()
+    plant h = static_files.handler(s.dir, prefix: "/assets")
+    assert(h(_get("/assets/app.js")).body == "console.log(1)", "under the prefix")
+    assert(h(_get("/other/app.js")).status == 404, "outside the prefix")
+    _remove_all(s.top)
+}
+
+branch test_middleware_over_a_real_server() {
+    plant s = _site()
+    plant app = http.server()
+    app.log_errors = bad
+    app.use(static_files.middleware("/static", s.dir))
+    app.get("/static/api", (req) => http.text("route"))
+    app.get("/", (req) => http.text("root route"))
+    plant port = app.start(0, host: "127.0.0.1")
+    plant base = "http://127.0.0.1:{port}"
+    plant js = http.get(base + "/static/app.js")
+    plant route = http.get(base + "/static/api")
+    plant root_route = http.get(base + "/")
+    plant post = http.post(base + "/static/app.js", "x")
+    plant redirect = http.get(base + "/static/docs")
+    plant cached = http.get(base + "/static/app.js", headers: {"if-none-match": js.header("etag") ?? ""})
+    plant png = http.get(base + "/static/logo.png")
+    plant evil = _raw(port, "GET /static/../secret.txt HTTP/1.1")
+    app.stop()
+    _remove_all(s.top)
+    assert(js.status == 200 and js.body == "console.log(1)", "file: {js}")
+    assert(route.body == "route", "no file: the route answers")
+    assert(root_route.body == "root route", "outside the prefix")
+    assert(post.status == 404, "post goes to the routes, which have none: {post}")
+    assert(redirect.status == 301 and redirect.header("location") == "/static/docs/", "redirect {redirect}")
+    assert(cached.status == 304, "304 over the wire: {cached}")
+    assert(hex.encode(png.body) == PNG_HEX, "binary over the wire")
+    assert(not evil.contains("SECRET") and evil.starts_with("HTTP/1.1 404"), "raw traversal: {evil}")
+}
+
+branch _raw(port: int, line: str) -> str {
+    plant conn = net.connect("127.0.0.1", port, timeout: 5.0)
+    conn.write(line + "\r\nhost: x\r\nconnection: close\r\n\r\n")
+    plant parts: list[str] = []
+    plant piece = conn.read(timeout: 5.0)
+    while piece != none {
+        parts.push(piece ?? "")
+        piece = conn.read(timeout: 5.0)
+    }
+    conn.close()
+    return parts.join()
+}

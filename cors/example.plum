@@ -1,0 +1,10 @@
+## An API that pages on https://app.example.com (and its subdomains) may
+## call from the browser. Run it with `plum run .`.
+
+seed net.http
+seed ./cors
+
+plant app = http.server()
+app.use(cors.middleware(cors.Options(origins: ["https://app.example.com", "https://*.example.com"], credentials: good, expose_headers: ["x-total-count"], max_age: 600)))
+app.get("/api/items", (req) => http.json(["plum", "pear"]).with_header("x-total-count", "2"))
+app.listen(8080)
