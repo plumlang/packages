@@ -20,12 +20,15 @@ plum add slugify
 | [colour](colour/) | Colours: hex, RGB, HSL and HSV, CSS colour strings and the 148 named colours, lighten, mix and invert, WCAG contrast ratios. |
 | [cookies](cookies/) | HTTP cookies for `net.http`: read the `Cookie` header, write `Set-Cookie` with every attribute, parse `Set-Cookie`, and sign values with HMAC-SHA256. |
 | [cors](cors/) | Cross-origin resource sharing (CORS) middleware for `net.http`: allowed origins with wildcards, preflight requests, credentials, exposed headers and max age. |
+| [events](events/) | An event emitter: `on`, `once`, `off`, `on_any` and `emit` with plain-data payloads, error collection, and safe changes during an emit. |
 | [expect](expect/) | Fluent assertions for `plum test`: equal, contains, close to, throws, matches a regex, with messages that show where values differ. |
 | [figlet](figlet/) | ASCII-art banners: two built-in fonts covering all printable ASCII, and FIGlet .flf fonts with full width, kerning and smushing like the figlet program. |
 | [flags](flags/) | Declarative command-line parsing: flags, typed options with defaults and env fallbacks, positionals, subcommands, generated `--help` and `--version`, and errors that suggest what you meant. |
 | [frontmatter](frontmatter/) | Split YAML (a documented subset), TOML or JSON front matter from Markdown documents, read it as Json, and write it back. |
+| [fsm](fsm/) | Finite state machines: states, events, guarded transitions, enter, exit and transition hooks, history with undo, invalid-transition errors, and Graphviz output. |
 | [fuzzy](fuzzy/) | Fuzzy string matching: Levenshtein and Damerau (OSA) distances, Jaro and Jaro-Winkler similarity, and ranked fuzzy search with did-you-mean suggestions. |
 | [graph](graph/) | Directed and undirected graphs: BFS, DFS, shortest and cheapest paths (Dijkstra), topological sort, cycle detection, connected and strongly connected components, DOT output. |
+| [heap](heap/) | Binary heaps and priority queues: min, max or custom order, heapify in O(n), push, pop, peek, n smallest and largest, and a stable priority queue. |
 | [http-retry](http-retry/) | An HTTP client on `net.http` that retries: exponential backoff with jitter, `Retry-After`, idempotent methods only, timeouts, a base URL and default headers, and JSON in and out. |
 | [humanize](humanize/) | Numbers, sizes and times for people: 1.2 MB, 1,234,567, 5.6M, 1 hour and 2 minutes, 3 minutes ago, 21st, and parsing sizes like 10 KiB back to bytes. |
 | [inflect](inflect/) | English inflection: plurals and singulars of nouns, a/an, ordinals (21st, twenty-first), numbers in words, and camelCase, snake_case, kebab-case and Title Case conversions. |
@@ -38,6 +41,7 @@ plum add slugify
 | [prompt](prompt/) | Ask questions on the terminal: text with defaults and validation, yes/no, a choice from a list, several choices, numbers in a range; asks again on a bad answer. |
 | [quickcheck](quickcheck/) | Property-based testing for `plum test`: generators for ints, floats, strings, lists and records, shrinking of failing cases, reproducible seeds. |
 | [rate-limit](rate-limit/) | Token-bucket rate limiting per key (client address, API key, user), with `net.http` middleware that answers 429 with `Retry-After` and `RateLimit` headers. |
+| [retry](retry/) | Retry a failing call with exponential backoff and jitter: max attempts, max delay, a time budget, which errors to retry, and a hook for logging. |
 | [roman](roman/) | Roman numerals: encode and decode 1 to 3999, with validation that says what is wrong. |
 | [router](router/) | Express-style routing for `net.http`: typed, optional and wildcard parameters, groups with their own middleware, 404 and 405 with `Allow`, errors as JSON, and JSON API helpers. |
 | [slugify](slugify/) | Text to URL slugs: lowercase ASCII words joined by `-`, accents folded. |

@@ -1,0 +1,10 @@
+[package]
+name = "events"
+version = "1.0.0"
+entry = "events.plum"
+description = "An event emitter: on, once, off, on_any and emit with plain-data payloads, listeners called in order, error collection, and safe changes during an emit"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["events", "emitter", "pubsub", "observer", "listeners"]
+plum = ">=2.3"

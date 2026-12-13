@@ -1,0 +1,209 @@
+## events: an event emitter. Listeners subscribe to an event by name and
+## are called, in the order they subscribed, each time it is emitted.
+##
+## Payloads are `Json` values: any plain data (numbers, strings, bools,
+## `none`, lists, maps, and tree objects, which `Json` keeps as their
+## fields). Plumlang 2.3 has no generic trees, so an emitter can't be typed
+## by its payload; the README shows a typed event bus built on a `kind`.
+##
+## ```plum
+## seed events
+## plant bus = events.Emitter()
+## bus.on("greet", (who) => drop("hello, {who.str() ?? "?"}"))
+## bus.emit("greet", "Ada")      # hello, Ada
+## ```
+
+seed io
+
+## One subscription: what `on`, `once` and `on_any` keep. `listeners`
+## gives copies of these.
+tree Listener {
+    ## The number `on` gave back, which `off` takes.
+    id: int
+    ## The event it listens to; "" for an `on_any` listener.
+    event: str
+    ## Called once, then removed?
+    once: bool
+    _handler: (Json) -> none
+    _any: (str, Json) -> none
+
+    ## Call this listener's handler with `payload` (and, for an `on_any`
+    ## listener, `event`) directly, as `emit` would, without removing a
+    ## `once` listener.
+    branch call(event: str, payload: Json) {
+        if self.event == "" {
+            self._any(event, payload)
+        } else {
+            self._handler(payload)
+        }
+    }
+}
+
+branch _no_handler(payload: Json) {}
+
+branch _no_any(event: str, payload: Json) {}
+
+## Listeners by event name, called in the order they were added.
+tree Emitter {
+    ## Warn (on standard error, once per event) when one event has more
+    ## listeners than this: usually a sign of listeners added in a loop
+    ## and never removed. 0 turns the warning off.
+    max_listeners: int = 100
+    _by_event: map[str, list[Listener]] = {:}
+    _any: list[Listener] = []
+    _next: int = 1
+    _event_of: map[int, str] = {:}
+    _warned: map[str, bool] = {:}
+
+    ## Call `handler` with the payload each time `event` is emitted. Gives
+    ## the listener's id, for `off`. Throws a `ValueError` for an empty
+    ## event name.
+    branch on(event: str, handler: (Json) -> none) -> int {
+        return self._add(event, handler, bad)
+    }
+
+    ## Call `handler` the next time `event` is emitted only. Gives the
+    ## listener's id, for `off` before it fires.
+    branch once(event: str, handler: (Json) -> none) -> int {
+        return self._add(event, handler, good)
+    }
+
+    ## Call `handler` with the event's name and payload for every event
+    ## emitted, after that event's own listeners. Gives its id, for `off`.
+    branch on_any(handler: (str, Json) -> none) -> int {
+        plant id = self._next
+        self._next += 1
+        self._any.push(Listener(id, "", bad, _no_handler, handler))
+        self._event_of[id] = ""
+        return id
+    }
+
+    ## Remove the listener with this id. Gives `bad` if there is none (it
+    ## was removed already, or was a `once` that fired).
+    branch off(id: int) -> bool {
+        plant event = self._event_of.get(id) ?? "\u{0}"
+        if event == "\u{0}" {
+            return bad
+        }
+        self._event_of.remove(id)
+        if event == "" {
+            self._any = self._any.filter((l) => l.id != id)
+            return good
+        }
+        plant kept = (self._by_event.get(event) ?? []).filter((l) => l.id != id)
+        if len(kept) == 0 {
+            self._by_event.remove(event)
+        } else {
+            self._by_event[event] = kept
+        }
+        return good
+    }
+
+    ## Remove every listener of `event`; gives how many there were.
+    branch off_event(event: str) -> int {
+        plant gone = self._by_event.get(event) ?? []
+        for l in gone {
+            self._event_of.remove(l.id)
+        }
+        self._by_event.remove(event)
+        return len(gone)
+    }
+
+    ## Remove every listener, `on_any` ones included.
+    branch clear() {
+        self._by_event.clear()
+        self._any.clear()
+        self._event_of.clear()
+    }
+
+    ## Emit `event` with `payload`: call its listeners in the order they
+    ## were added, then the `on_any` ones. Gives how many were called.
+    ## Listeners added while it runs are first called by the next `emit`;
+    ## listeners removed while it runs, before their turn, are not called.
+    ## If a listener throws, the error comes out of `emit` and the
+    ## listeners after it are not called; `emit_all` calls them anyway.
+    branch emit(event: str, payload: Json = none) -> int {
+        plant called = 0
+        for l in self._snapshot(event) {
+            if self._is_live(l) {
+                if l.once {
+                    self.off(l.id)
+                }
+                called += 1
+                l.call(event, payload)
+            }
+        }
+        for l in self._any {
+            if self._is_live(l) {
+                called += 1
+                l.call(event, payload)
+            }
+        }
+        return called
+    }
+
+    ## Emit `event` like `emit`, but call every listener even when some
+    ## throw. Gives the errors thrown, in order (empty when all went well).
+    branch emit_all(event: str, payload: Json = none) -> list[Error] {
+        plant errors: list[Error] = []
+        for l in self._snapshot(event) {
+            if self._is_live(l) {
+                if l.once {
+                    self.off(l.id)
+                }
+                try {
+                    l.call(event, payload)
+                } catch e {
+                    errors.push(e)
+                }
+            }
+        }
+        for l in self._any {
+            if self._is_live(l) {
+                try {
+                    l.call(event, payload)
+                } catch e {
+                    errors.push(e)
+                }
+            }
+        }
+        return errors
+    }
+
+    ## How many listeners `event` has (not counting `on_any` ones).
+    branch listener_count(event: str) -> int => len(self._by_event.get(event) ?? [])
+
+    ## Does `event` have any listeners of its own?
+    branch has_listeners(event: str) -> bool => self.listener_count(event) > 0
+
+    ## The events that have listeners, in the order they first got one.
+    branch event_names() -> list[str] => self._by_event.keys()
+
+    ## The listeners of `event`, in calling order.
+    branch listeners(event: str) -> list[Listener] => self._by_event.get(event) ?? []
+
+    branch to_str() -> str => "Emitter({len(self._by_event)} events)"
+
+    branch _add(event: str, handler: (Json) -> none, once: bool) -> int {
+        if event == "" {
+            throw ValueError("events: an event's name can't be empty")
+        }
+        plant id = self._next
+        self._next += 1
+        if not (event in self._by_event) {
+            self._by_event[event] = []
+        }
+        self._by_event[event].push(Listener(id, event, once, handler, _no_any))
+        self._event_of[id] = event
+        plant n = len(self._by_event[event])
+        if self.max_listeners > 0 and n > self.max_listeners and not (event in self._warned) {
+            self._warned[event] = good
+            io.write_err("events: '{event}' has {n} listeners, more than max_listeners ({self.max_listeners}); are listeners added and never removed?\n")
+        }
+        return id
+    }
+
+    branch _snapshot(event: str) -> list[Listener] => self._by_event.get(event) ?? []
+
+    branch _is_live(l: Listener) -> bool => l.id in self._event_of
+}

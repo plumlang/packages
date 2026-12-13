@@ -1,0 +1,273 @@
+seed test
+seed ./fsm
+
+tree Log {
+    lines: list[str] = []
+
+    branch add(line: str) {
+        self.lines.push(line)
+    }
+}
+
+branch _door() -> fsm.Machine {
+    plant m = fsm.Machine("closed")
+    m.transition("open", "closed", "opened")
+    m.transition("close", "opened", "closed")
+    m.transition("lock", "closed", "locked")
+    m.transition("unlock", "locked", "closed")
+    return m
+}
+
+branch test_starts_in_initial_state() {
+    plant m = _door()
+    assert(m.current() == "closed")
+    assert(m.is_in("closed"))
+    assert(m.states() == ["closed", "opened", "locked"])
+}
+
+branch test_fire_moves_between_states() {
+    plant m = _door()
+    assert(m.fire("open") == "opened")
+    assert(m.fire("close") == "closed")
+    assert(m.fire("lock") == "locked")
+    assert(m.current() == "locked")
+}
+
+branch test_invalid_transition_throws() {
+    plant m = _door()
+    m.fire("lock")
+    plant e = test.throws(() => {
+        m.fire("open")
+    })
+    assert(e is fsm.TransitionError, "got {type_of(e)}")
+    assert(e.message == "fsm: can't fire 'open' in state 'locked': 'locked' has no transition for it", e.message)
+    try {
+        m.fire("fly")
+    } catch t: fsm.TransitionError {
+        assert(t.state == "locked" and t.event == "fly")
+    }
+    assert(m.current() == "locked", "a failed fire doesn't move")
+}
+
+branch test_can_events_and_try_fire() {
+    plant m = _door()
+    assert(m.can("open") and m.can("lock"))
+    assert(not m.can("close"))
+    assert(m.events() == ["open", "lock"])
+    assert(not m.try_fire("close"))
+    assert(m.try_fire("open"))
+    assert(m.current() == "opened")
+}
+
+branch test_guards() {
+    plant m = fsm.Machine("cart")
+    m.transition_if("checkout", "cart", "paid", (p) => (p.get("balance").float() ?? 0.0) >= (p.get("total").float() ?? 0.0))
+    m.transition_if("checkout", "cart", "declined", (p) => (p.get("balance").float() ?? 0.0) < (p.get("total").float() ?? 0.0))
+    plant poor: Json = {"balance": 5.0, "total": 10.0}
+    plant rich: Json = {"balance": 50.0, "total": 10.0}
+    assert(m.can("checkout", rich))
+    assert(m.fire("checkout", poor) == "declined")
+    m.reset()
+    assert(m.fire("checkout", rich) == "paid")
+    assert(m.rules()[0].guarded)
+}
+
+branch test_guard_says_no() {
+    plant m = fsm.Machine("a")
+    m.transition_if("go", "a", "b", (p) => p.bool() ?? bad)
+    assert(not m.can("go"))
+    assert(m.can("go", good))
+    plant e = test.throws(() => {
+        m.fire("go", bad)
+    })
+    assert(e is fsm.TransitionError)
+    assert(e.message.ends_with("no guard allowed it"), e.message)
+}
+
+branch test_first_matching_rule_wins() {
+    plant m = fsm.Machine("s")
+    m.transition("e", "s", "first")
+    m.transition("e", "s", "second")
+    assert(m.fire("e") == "first")
+}
+
+branch test_wildcard_from() {
+    plant m = fsm.Machine("idle")
+    m.transition("start", "idle", "running")
+    m.transition("pause", "running", "paused")
+    m.transition("fail", "*", "error")
+    m.fire("start")
+    m.fire("pause")
+    assert(m.events() == ["fail"])
+    assert(m.fire("fail") == "error")
+    assert(m.fire("fail") == "error", "a self transition")
+}
+
+branch test_transitions_from_several_states() {
+    plant m = fsm.Machine("a")
+    m.transitions("stop", ["a", "b", "c"], "stopped")
+    m.transition("next", "a", "b")
+    m.fire("next")
+    assert(m.fire("stop") == "stopped")
+}
+
+branch test_hooks_run_in_order() {
+    plant m = _door()
+    plant log = Log()
+    m.on_exit("closed", (s) => log.add("exit {s.from}"))
+    m.on_transition((s) => log.add("move {s}"))
+    m.on_enter("opened", (s) => log.add("enter {s.to} by {s.event}"))
+    m.on_enter("*", (s) => log.add("any enter {s.to}"))
+    m.on_exit("*", (s) => log.add("any exit {s.from}"))
+    m.fire("open")
+    assert(log.lines == ["exit closed", "any exit closed", "move closed --open--> opened", "enter opened by open", "any enter opened"], "{log.lines}")
+}
+
+branch test_hooks_see_payload() {
+    plant m = _door()
+    plant log = Log()
+    m.on_enter("opened", (s) => log.add("by {s.payload.get("who").str() ?? "?"}"))
+    m.fire("open", {"who": "Ada"})
+    assert(log.lines == ["by Ada"])
+}
+
+branch test_exit_hook_error_keeps_state() {
+    plant m = _door()
+    m.on_exit("closed", (s) => {
+        throw ValueError("stuck")
+    })
+    plant e = test.throws(() => {
+        m.fire("open")
+    })
+    assert(e is ValueError)
+    assert(m.current() == "closed")
+    assert(len(m.history()) == 0)
+}
+
+branch test_fire_from_hook_is_queued() {
+    plant m = fsm.Machine("idle")
+    m.transition("load", "idle", "loading")
+    m.transition("loaded", "loading", "ready")
+    plant log = Log()
+    m.on_enter("loading", (s) => {
+        plant now = m.fire("loaded")
+        log.add("inside the hook, still {now}")
+    })
+    m.on_enter("ready", (s) => log.add("ready"))
+    assert(m.fire("load") == "ready")
+    assert(log.lines == ["inside the hook, still loading", "ready"], "{log.lines}")
+    assert(m.path() == ["idle", "loading", "ready"])
+}
+
+branch test_queued_error_comes_out_and_machine_recovers() {
+    plant m = fsm.Machine("a")
+    m.transition("go", "a", "b")
+    m.transition("back", "b", "a")
+    m.on_enter("b", (s) => {
+        m.fire("nonsense")
+    })
+    plant e = test.throws(() => {
+        m.fire("go")
+    })
+    assert(e is fsm.TransitionError)
+    assert(m.current() == "b")
+    assert(m.fire("back") == "a", "not stuck busy after an error")
+}
+
+branch test_history_path_and_limit() {
+    plant m = _door()
+    m.fire("open")
+    m.fire("close")
+    m.fire("lock")
+    plant h = m.history()
+    assert(len(h) == 3)
+    assert(h[1].from == "opened" and h[1].to == "closed" and h[1].event == "close")
+    assert(m.path() == ["closed", "opened", "closed", "locked"])
+    plant small = _door()
+    small.history_limit = 2
+    small.fire("open")
+    small.fire("close")
+    small.fire("lock")
+    assert(small.path() == ["opened", "closed", "locked"])
+    plant none_kept = _door()
+    none_kept.history_limit = 0
+    none_kept.fire("open")
+    assert(len(none_kept.history()) == 0 and none_kept.path() == ["opened"])
+}
+
+branch test_undo_and_reset() {
+    plant m = _door()
+    m.fire("open")
+    m.fire("close")
+    assert(m.undo() == "opened")
+    assert(m.undo() == "closed")
+    plant e = test.throws(() => {
+        m.undo()
+    })
+    assert(e is ValueError)
+    m.fire("lock")
+    m.reset()
+    assert(m.current() == "closed" and len(m.history()) == 0)
+}
+
+branch test_final_states() {
+    plant m = fsm.Machine("draft")
+    m.state("archived", final: good)
+    m.transition("publish", "draft", "published")
+    m.transition("archive", "published", "archived")
+    assert(not m.is_final())
+    m.fire("publish")
+    m.fire("archive")
+    assert(m.is_final())
+    assert(len(m.events()) == 0)
+    assert(m.states() == ["draft", "archived", "published"])
+}
+
+branch test_restore() {
+    plant m = _door()
+    m.restore("locked")
+    assert(m.current() == "locked" and len(m.history()) == 0)
+    plant e = test.throws(() => {
+        m.restore("flying")
+    })
+    assert(e is ValueError and e.message.contains("flying"))
+}
+
+branch test_bad_definitions() {
+    for f in [() => {
+        fsm.Machine("")
+    }, () => {
+        fsm.Machine("a").transition("", "a", "b")
+    }, () => {
+        fsm.Machine("a").transition("go", "a", "*")
+    }, () => {
+        fsm.Machine("a").state("")
+    }] {
+        plant e = test.throws(f)
+        assert(e is ValueError, "got {type_of(e)}")
+    }
+}
+
+branch test_chaining() {
+    plant m = fsm.Machine("green").transition("next", "green", "yellow").transition("next", "yellow", "red").transition("next", "red", "green")
+    for i in 0..4 {
+        m.fire("next")
+    }
+    assert(m.current() == "yellow")
+    assert("{m}" == "Machine(yellow)")
+}
+
+branch test_to_dot() {
+    plant m = fsm.Machine("a")
+    m.state("c", final: good)
+    m.transition("go", "a", "b")
+    m.transition_if("end", "b", "c", (p) => good)
+    m.transition("reset", "*", "a")
+    plant dot = m.to_dot("demo")
+    assert(dot.starts_with("digraph \"demo\" \{\n"))
+    assert(dot.contains("    \"a\" [shape=circle, style=bold];\n"))
+    assert(dot.contains("    \"c\" [shape=doublecircle];\n"))
+    assert(dot.contains("    \"b\" -> \"c\" [label=\"end [if]\"];\n"))
+    assert(dot.contains("    \"c\" -> \"a\" [label=\"reset\"];\n"), "* expands to every state")
+    assert(dot.ends_with("\}\n"))
+}

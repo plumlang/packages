@@ -1,0 +1,345 @@
+## fsm: finite state machines. Name the states and the events that move
+## between them, add guards and hooks, then `fire` events; a move the
+## machine doesn't allow is a `TransitionError`, never a silent no-op.
+##
+## ```plum
+## seed fsm
+## plant door = fsm.Machine("closed")
+## door.transition("open", "closed", "opened")
+## door.transition("close", "opened", "closed")
+## door.fire("open")
+## drop(door.current())   # opened
+## ```
+
+## Thrown when an event can't be fired: the current state has no
+## transition for it, or every guard said no.
+tree TransitionError : Error {
+    ## The state the machine was in.
+    state: str
+    ## The event fired.
+    event: str
+}
+
+## One move of a machine: what hooks are given, and what `history` holds.
+tree Step {
+    ## The state left.
+    from: str
+    ## The state entered.
+    to: str
+    ## The event that caused it.
+    event: str
+    ## The payload `fire` was given.
+    payload: Json
+
+    branch to_str() -> str => "{self.from} --{self.event}--> {self.to}"
+}
+
+## A transition rule: `event` moves the machine from `from` (or from any
+## state when `from` is "*") to `to`, if `guard` allows.
+tree Rule {
+    ## The event.
+    event: str
+    ## The state it applies in, or "*" for every state.
+    from: str
+    ## The state it leads to.
+    to: str
+    ## Does the guard have a say? (`bad` for transitions made without one.)
+    guarded: bool
+    _guard: (Json) -> bool
+
+    ## Does this rule's guard allow `payload`? Always good without a guard.
+    branch allows(payload: Json) -> bool => self._guard(payload)
+
+    branch to_str() -> str => "{self.from} --{self.event}--> {self.to}"
+}
+
+tree _Hook {
+    state: str
+    run: (Step) -> none
+}
+
+tree _Pending {
+    event: str
+    payload: Json
+}
+
+branch _yes(payload: Json) -> bool => good
+
+## A state machine. It starts in `initial`; states are known from the
+## transitions that name them (and from `state`).
+tree Machine {
+    ## The state it starts in, and goes back to on `reset`.
+    initial: str
+    ## The most steps `history` keeps (the oldest go first); 0 keeps none.
+    history_limit: int = 1000
+    _current: str = ""
+    _states: list[str] = []
+    _finals: list[str] = []
+    _rules: list[Rule] = []
+    _enter: list[_Hook] = []
+    _exit: list[_Hook] = []
+    _any: list[_Hook] = []
+    _history: list[Step] = []
+    _busy: bool = bad
+    _queue: list[_Pending] = []
+
+    branch init(initial: str) {
+        self.initial = initial
+        _check_name(initial, "state")
+        self._current = initial
+        self._states.push(initial)
+    }
+
+    ## Declare a state (so `states` lists it even before a transition names
+    ## it). A `final` state is one `is_final` reports; nothing stops you
+    ## adding transitions out of it. Gives the machine, for chaining.
+    branch state(name: str, final: bool = bad) -> Machine {
+        _check_name(name, "state")
+        self._add_state(name)
+        if final and not (name in self._finals) {
+            self._finals.push(name)
+        }
+        return self
+    }
+
+    ## Let `event` move the machine from `from` to `to`. `from` may be "*",
+    ## any state. When several transitions fit, the first one added whose
+    ## guard allows wins. Gives the machine, for chaining.
+    branch transition(event: str, from: str, to: str) -> Machine {
+        return self._rule(event, from, to, bad, _yes)
+    }
+
+    ## Like `transition`, from each state of `from`.
+    branch transitions(event: str, from: list[str], to: str) -> Machine {
+        for f in from {
+            self._rule(event, f, to, bad, _yes)
+        }
+        return self
+    }
+
+    ## Let `event` move the machine from `from` to `to` only when
+    ## `guard(payload)` is good. Add several for one event to branch:
+    ## the first whose guard allows wins.
+    branch transition_if(event: str, from: str, to: str, guard: (Json) -> bool) -> Machine {
+        return self._rule(event, from, to, good, guard)
+    }
+
+    ## Run `hook` each time the machine enters `state` (after it has
+    ## changed state). "*" means every state.
+    branch on_enter(state: str, hook: (Step) -> none) -> Machine {
+        self._enter.push(_Hook(state, hook))
+        return self
+    }
+
+    ## Run `hook` each time the machine is about to leave `state` (before
+    ## it changes state; if the hook throws, it stays). "*" means every
+    ## state.
+    branch on_exit(state: str, hook: (Step) -> none) -> Machine {
+        self._exit.push(_Hook(state, hook))
+        return self
+    }
+
+    ## Run `hook` on every transition, between the exit and enter hooks.
+    branch on_transition(hook: (Step) -> none) -> Machine {
+        self._any.push(_Hook("*", hook))
+        return self
+    }
+
+    ## The current state.
+    branch current() -> str => self._current
+
+    ## Is the machine in `state`?
+    branch is_in(state: str) -> bool => self._current == state
+
+    ## Is the current state declared final?
+    branch is_final() -> bool => self._current in self._finals
+
+    ## Could `event` be fired now, with this payload (guards included)?
+    branch can(event: str, payload: Json = none) -> bool => self._find(event, payload) != none
+
+    ## The events that have a transition from the current state (guards
+    ## not asked), in the order they were added.
+    branch events() -> list[str] {
+        plant out: list[str] = []
+        for r in self._rules {
+            if (r.from == self._current or r.from == "*") and not (r.event in out) {
+                out.push(r.event)
+            }
+        }
+        return out
+    }
+
+    ## Every state the machine knows, in the order it met them.
+    branch states() -> list[str] => self._states
+
+    ## Every transition rule, in the order they were added.
+    branch rules() -> list[Rule] => self._rules
+
+    ## Fire `event`: move to the state its transition leads to, running
+    ## the exit hooks, the transition hooks and the enter hooks, and give
+    ## the new state. Throws a `TransitionError` if the current state has
+    ## no transition for `event` or no guard allows `payload`. A `fire`
+    ## from inside a hook is queued and runs when the current one is done.
+    branch fire(event: str, payload: Json = none) -> str {
+        if self._busy {
+            self._queue.push(_Pending(event, payload))
+            return self._current
+        }
+        self._busy = good
+        try {
+            self._step(event, payload)
+            while len(self._queue) > 0 {
+                plant next = self._queue.remove_at(0)
+                self._step(next.event, next.payload)
+            }
+        } finally {
+            self._busy = bad
+            self._queue.clear()
+        }
+        return self._current
+    }
+
+    ## Fire `event` if it can be fired now; gives whether it was.
+    branch try_fire(event: str, payload: Json = none) -> bool {
+        if not self.can(event, payload) {
+            return bad
+        }
+        self.fire(event, payload)
+        return good
+    }
+
+    ## The steps taken so far, oldest first (at most `history_limit`).
+    branch history() -> list[Step] => self._history
+
+    ## The states visited, the initial one (or the oldest kept) first.
+    branch path() -> list[str] {
+        if len(self._history) == 0 {
+            return [self._current]
+        }
+        plant out = [self._history[0].from]
+        for s in self._history {
+            out.push(s.to)
+        }
+        return out
+    }
+
+    ## Go back to the state before the last step, without running hooks
+    ## or guards, and forget that step. Gives the state now current;
+    ## throws a `ValueError` when there is no step to undo.
+    branch undo() -> str {
+        if len(self._history) == 0 {
+            throw ValueError("fsm: there is no step to undo")
+        }
+        plant last = self._history.pop()
+        self._current = last.from
+        return self._current
+    }
+
+    ## Go back to the initial state and forget the history, without
+    ## running hooks.
+    branch reset() {
+        self._current = self.initial
+        self._history.clear()
+        self._queue.clear()
+    }
+
+    ## Put the machine in `state` directly, without hooks, guards or
+    ## history: for restoring a saved machine. Throws a `ValueError` for
+    ## a state it doesn't know.
+    branch restore(state: str) {
+        if not (state in self._states) {
+            throw ValueError("fsm: unknown state '{state}'; the states are {self._states}")
+        }
+        self._current = state
+    }
+
+    ## The machine in Graphviz DOT, for drawing: the current state is bold,
+    ## final states have a double circle, guarded edges end in " [if]".
+    branch to_dot(name: str = "fsm") -> str {
+        plant out = "digraph {_dot_id(name)} \{\n    rankdir=LR;\n"
+        for s in self._states {
+            plant shape = if s in self._finals { "doublecircle" } else { "circle" }
+            plant style = if s == self._current { ", style=bold" } else { "" }
+            out += "    {_dot_id(s)} [shape={shape}{style}];\n"
+        }
+        for r in self._rules {
+            plant label = if r.guarded { r.event + " [if]" } else { r.event }
+            plant froms = if r.from == "*" { self._states } else { [r.from] }
+            for f in froms {
+                out += "    {_dot_id(f)} -> {_dot_id(r.to)} [label={_dot_id(label)}];\n"
+            }
+        }
+        return out + "\}\n"
+    }
+
+    branch to_str() -> str => "Machine({self._current})"
+
+    branch _add_state(name: str) {
+        if not (name in self._states) {
+            self._states.push(name)
+        }
+    }
+
+    branch _rule(event: str, from: str, to: str, guarded: bool, guard: (Json) -> bool) -> Machine {
+        _check_name(event, "event")
+        if from != "*" {
+            _check_name(from, "state")
+            self._add_state(from)
+        }
+        _check_name(to, "state")
+        if to == "*" {
+            throw ValueError("fsm: a transition can't lead to \"*\"")
+        }
+        self._add_state(to)
+        self._rules.push(Rule(event, from, to, guarded, guard))
+        return self
+    }
+
+    branch _find(event: str, payload: Json) -> Rule? {
+        for r in self._rules {
+            if r.event == event and (r.from == self._current or r.from == "*") and r.allows(payload) {
+                return r
+            }
+        }
+        return none
+    }
+
+    branch _step(event: str, payload: Json) {
+        plant found = self._find(event, payload)
+        if plant rule = found {
+            plant step = Step(self._current, rule.to, event, payload)
+            for h in self._exit {
+                if h.state == step.from or h.state == "*" {
+                    h.run(step)
+                }
+            }
+            for h in self._any {
+                h.run(step)
+            }
+            self._current = step.to
+            if self.history_limit > 0 {
+                self._history.push(step)
+                while len(self._history) > self.history_limit {
+                    self._history.remove_at(0)
+                }
+            }
+            for h in self._enter {
+                if h.state == step.to or h.state == "*" {
+                    h.run(step)
+                }
+            }
+        } else {
+            plant known = self._rules.any((r) => r.event == event and (r.from == self._current or r.from == "*"))
+            plant why = if known { "no guard allowed it" } else { "'{self._current}' has no transition for it" }
+            throw TransitionError("fsm: can't fire '{event}' in state '{self._current}': {why}", self._current, event)
+        }
+    }
+}
+
+branch _check_name(name: str, what: str) {
+    if name == "" {
+        throw ValueError("fsm: a {what}'s name can't be empty")
+    }
+}
+
+branch _dot_id(s: str) -> str => "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
