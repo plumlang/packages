@@ -1,0 +1,767 @@
+## The small part of YAML that front matter uses: read it into `Json`
+## and write `Json` back. See the README for exactly what is read.
+
+seed json
+seed utf8
+
+tree _Line {
+    indent: int
+    text: str
+    number: int
+    comment: bool = bad
+}
+
+branch _fail(line: int, message: str) {
+    throw ParseError("frontmatter: line {line}: {message}")
+}
+
+branch _is_digit(ch: str) -> bool => ch >= "0" and ch <= "9"
+
+branch _all_digits(text: str) -> bool => text != "" and text.chars().all((c) => _is_digit(c))
+
+# A plain scalar as YAML 1.2's core schema reads it: null, a bool, an
+# int, a float, or else the text itself.
+branch _plain(text: str, line: int) -> Json {
+    if text == "" or text == "~" or text == "null" or text == "Null" or text == "NULL" {
+        return none
+    }
+    if text == "true" or text == "True" or text == "TRUE" {
+        return good
+    }
+    if text == "false" or text == "False" or text == "FALSE" {
+        return bad
+    }
+    plant first = text[0]
+    if first == "&" or first == "*" or first == "!" {
+        _fail(line, "anchors, aliases and tags ('{first}') aren't supported; quote the value")
+    }
+    if first == "@" or first == "`" or first == "%" {
+        _fail(line, "a plain value can't start with '{first}'; quote it")
+    }
+    plant digits = if first == "-" or first == "+" { text[1..len(text)] } else { text }
+    if _all_digits(digits) {
+        plant n = try int(text)
+        if plant whole = n {
+            return whole
+        }
+        return float(text)
+    }
+    if _is_float(digits) {
+        return float(text)
+    }
+    return text
+}
+
+branch _is_float(text: str) -> bool {
+    plant mantissa = text
+    plant cut = -1
+    for i, ch in text.chars().enumerate() {
+        if ch == "e" or ch == "E" {
+            cut = i
+            break
+        }
+    }
+    if cut != -1 {
+        mantissa = text[0..cut]
+        plant exp = text[cut + 1..len(text)]
+        if exp.starts_with("-") or exp.starts_with("+") {
+            exp = exp[1..len(exp)]
+        }
+        if not _all_digits(exp) {
+            return bad
+        }
+    }
+    plant parts = mantissa.split(".")
+    if len(parts) == 1 {
+        return cut != -1 and _all_digits(parts[0])
+    }
+    if len(parts) != 2 {
+        return bad
+    }
+    if parts[0] == "" and parts[1] == "" {
+        return bad
+    }
+    return (parts[0] == "" or _all_digits(parts[0])) and (parts[1] == "" or _all_digits(parts[1]))
+}
+
+# Reads quoted strings and flow collections ([a, b], {k: v}) inside one line.
+tree _Flow {
+    chars: list[str]
+    pos: int = 0
+    line: int
+
+    branch more() -> bool => self.pos < len(self.chars)
+
+    branch peek() -> str => if self.pos < len(self.chars) { self.chars[self.pos] } else { "" }
+
+    branch skip_space() {
+        while self.more() and (self.peek() == " " or self.peek() == "\t") {
+            self.pos += 1
+        }
+    }
+
+    branch rest() -> str {
+        plant out = ""
+        for i in self.pos..len(self.chars) {
+            out += self.chars[i]
+        }
+        return out
+    }
+
+    branch double_quoted() -> str {
+        self.pos += 1
+        plant out = ""
+        while self.more() {
+            plant ch = self.peek()
+            self.pos += 1
+            if ch == "\"" {
+                return out
+            }
+            if ch != "\\" {
+                out += ch
+                continue
+            }
+            if not self.more() {
+                break
+            }
+            plant esc = self.peek()
+            self.pos += 1
+            match esc {
+                "n" => {
+                    out += "\n"
+                }
+                "t" => {
+                    out += "\t"
+                }
+                "r" => {
+                    out += "\r"
+                }
+                "0" => {
+                    out += "\u{0}"
+                }
+                "\\", "\"", "/", " " => {
+                    out += esc
+                }
+                "u" => {
+                    out += self.hex_char(4)
+                }
+                "U" => {
+                    out += self.hex_char(8)
+                }
+                "x" => {
+                    out += self.hex_char(2)
+                }
+                else => {
+                    _fail(self.line, "unknown escape '\\{esc}' in a double-quoted string")
+                }
+            }
+        }
+        _fail(self.line, "a double-quoted string isn't closed (strings must end on their line)")
+        return ""
+    }
+
+    branch hex_char(count: int) -> str {
+        plant code = 0
+        for _ in 0..count {
+            plant ch = self.peek().lower()
+            plant d = "0123456789abcdef".find(ch) ?? -1
+            if ch == "" or d == -1 {
+                _fail(self.line, "a \\u escape needs {count} hex digits")
+            }
+            code = code * 16 + d
+            self.pos += 1
+        }
+        plant text = try utf8.char(code)
+        if plant ok = text {
+            return ok
+        }
+        _fail(self.line, "the escape is not a valid character")
+        return ""
+    }
+
+    branch single_quoted() -> str {
+        self.pos += 1
+        plant out = ""
+        while self.more() {
+            plant ch = self.peek()
+            self.pos += 1
+            if ch == "'" {
+                if self.peek() == "'" {
+                    out += "'"
+                    self.pos += 1
+                    continue
+                }
+                return out
+            }
+            out += ch
+        }
+        _fail(self.line, "a single-quoted string isn't closed (strings must end on their line)")
+        return ""
+    }
+
+    # A value inside a flow collection.
+    branch value() -> Json {
+        self.skip_space()
+        plant ch = self.peek()
+        if ch == "[" {
+            return self.sequence()
+        }
+        if ch == "\{" {
+            return self.mapping()
+        }
+        if ch == "\"" {
+            return self.double_quoted()
+        }
+        if ch == "'" {
+            return self.single_quoted()
+        }
+        plant text = ""
+        while self.more() and not ",]\}".contains(self.peek()) {
+            text += self.peek()
+            self.pos += 1
+        }
+        return _plain(text.trim(), self.line)
+    }
+
+    branch sequence() -> Json {
+        self.pos += 1
+        plant items: list[Json] = []
+        self.skip_space()
+        if self.peek() == "]" {
+            self.pos += 1
+            return items
+        }
+        while good {
+            items.push(self.value())
+            self.skip_space()
+            plant ch = self.peek()
+            self.pos += 1
+            if ch == "]" {
+                return items
+            }
+            if ch != "," {
+                _fail(self.line, "expected ',' or ']' in a [list] (flow lists must end on their line)")
+            }
+            self.skip_space()
+            if self.peek() == "]" {
+                self.pos += 1
+                return items
+            }
+        }
+    }
+
+    branch key() -> str {
+        self.skip_space()
+        plant ch = self.peek()
+        if ch == "\"" {
+            return self.double_quoted()
+        }
+        if ch == "'" {
+            return self.single_quoted()
+        }
+        plant text = ""
+        while self.more() and not ":,\}".contains(self.peek()) {
+            text += self.peek()
+            self.pos += 1
+        }
+        return text.trim()
+    }
+
+    branch mapping() -> Json {
+        self.pos += 1
+        plant out: map[str, Json] = {:}
+        self.skip_space()
+        if self.peek() == "\}" {
+            self.pos += 1
+            return out
+        }
+        while good {
+            plant k = self.key()
+            self.skip_space()
+            if self.peek() != ":" {
+                _fail(self.line, "expected ':' after '{k}' in a \{map\}")
+            }
+            self.pos += 1
+            if k in out {
+                _fail(self.line, "the key '{k}' appears twice")
+            }
+            out[k] = self.value()
+            self.skip_space()
+            plant ch = self.peek()
+            self.pos += 1
+            if ch == "\}" {
+                return out
+            }
+            if ch != "," {
+                _fail(self.line, "expected ',' or '\}' in a \{map\} (flow maps must end on their line)")
+            }
+        }
+    }
+
+    # Only a comment may follow a quoted string or a flow collection.
+    branch finish() {
+        self.skip_space()
+        if self.more() and self.peek() != "#" {
+            _fail(self.line, "unexpected '{self.rest()}' after the value")
+        }
+    }
+}
+
+# Removes a ' #' comment from a plain value.
+branch _strip_comment(text: str) -> str {
+    if text.starts_with("#") {
+        return ""
+    }
+    plant chars = text.chars()
+    for i, ch in chars.enumerate() {
+        if ch == "#" and i > 0 and (chars[i - 1] == " " or chars[i - 1] == "\t") {
+            return text[0..i].trim_end()
+        }
+    }
+    return text
+}
+
+# The value written after 'key:' or '- ' on one line.
+branch _inline_value(text: str, line: int) -> Json {
+    plant f = _Flow(text.chars(), line: line)
+    plant first = f.peek()
+    if first == "\"" {
+        plant s = f.double_quoted()
+        f.finish()
+        return s
+    }
+    if first == "'" {
+        plant s = f.single_quoted()
+        f.finish()
+        return s
+    }
+    if first == "[" {
+        plant v = f.sequence()
+        f.finish()
+        return v
+    }
+    if first == "\{" {
+        plant v = f.mapping()
+        f.finish()
+        return v
+    }
+    return _plain(_strip_comment(text).trim(), line)
+}
+
+tree _Block {
+    lines: list[_Line]
+    pos: int = 0
+
+    branch more() -> bool => self.pos < len(self.lines)
+
+    branch is_item(l: _Line) -> bool => l.text == "-" or l.text.starts_with("- ")
+
+    branch value(indent: int) -> Json {
+        plant first = self.lines[self.pos]
+        if self.is_item(first) {
+            return self.sequence(first.indent)
+        }
+        return self.mapping(first.indent)
+    }
+
+    # Where the key of a 'key: value' line ends (-1 if it isn't one).
+    branch key_end(text: str) -> int {
+        plant chars = text.chars()
+        if len(chars) > 0 and (chars[0] == "\"" or chars[0] == "'") {
+            plant quote = chars[0]
+            plant i = 1
+            while i < len(chars) {
+                if chars[i] == "\\" and quote == "\"" {
+                    i += 2
+                    continue
+                }
+                if chars[i] == quote {
+                    if quote == "'" and i + 1 < len(chars) and chars[i + 1] == "'" {
+                        i += 2
+                        continue
+                    }
+                    if i + 1 < len(chars) and chars[i + 1] == ":" and (i + 2 == len(chars) or chars[i + 2] == " ") {
+                        return i + 1
+                    }
+                    return -1
+                }
+                i += 1
+            }
+            return -1
+        }
+        for i, ch in chars.enumerate() {
+            if ch == ":" and (i + 1 == len(chars) or chars[i + 1] == " ") {
+                return i
+            }
+            if ch == "#" and i > 0 and chars[i - 1] == " " {
+                return -1
+            }
+        }
+        return -1
+    }
+
+    branch key_text(raw: str, line: int) -> str {
+        if raw.starts_with("\"") {
+            plant f = _Flow(raw.chars(), line: line)
+            return f.double_quoted()
+        }
+        if raw.starts_with("'") {
+            plant f = _Flow(raw.chars(), line: line)
+            return f.single_quoted()
+        }
+        if raw == "" {
+            _fail(line, "a key is empty")
+        }
+        if raw.starts_with("[") or raw.starts_with("\{") or raw.starts_with("?") {
+            _fail(line, "complex keys aren't supported")
+        }
+        return raw
+    }
+
+    branch mapping(indent: int) -> Json {
+        plant out: map[str, Json] = {:}
+        while self.more() {
+            plant l = self.lines[self.pos]
+            if l.indent < indent {
+                break
+            }
+            if l.indent > indent {
+                _fail(l.number, "this line is indented more than the key before it")
+            }
+            if self.is_item(l) {
+                _fail(l.number, "a list item where a 'key: value' was expected")
+            }
+            plant cut = self.key_end(l.text)
+            if cut == -1 {
+                _fail(l.number, "expected 'key: value' (a value can't continue on the next line)")
+            }
+            plant key = self.key_text(l.text[0..cut], l.number)
+            if key in out {
+                _fail(l.number, "the key '{key}' appears twice")
+            }
+            plant rest = l.text[cut + 1..len(l.text)].trim()
+            self.pos += 1
+            out[key] = self.after_key(rest, indent, l.number, good)
+        }
+        return out
+    }
+
+    # The value of a key or list item whose text after ':' or '-' is rest.
+    branch after_key(rest: str, indent: int, number: int, in_map: bool) -> Json {
+        plant bare = _strip_comment(rest)
+        if bare == "|" or bare == "|-" or bare == "|+" or bare == ">" or bare == ">-" or bare == ">+" {
+            return self.block_scalar(bare, indent, number)
+        }
+        if bare != "" {
+            return _inline_value(rest, number)
+        }
+        if not self.more() {
+            return none
+        }
+        plant next = self.lines[self.pos]
+        if next.indent > indent {
+            return self.value(next.indent)
+        }
+        if in_map and next.indent == indent and self.is_item(next) {
+            return self.sequence(indent)
+        }
+        return none
+    }
+
+    branch sequence(indent: int) -> Json {
+        plant items: list[Json] = []
+        while self.more() {
+            plant l = self.lines[self.pos]
+            if l.indent < indent or (l.indent == indent and not self.is_item(l)) {
+                break
+            }
+            if l.indent > indent {
+                _fail(l.number, "this line is indented more than the list item before it")
+            }
+            plant after = if l.text == "-" { "" } else { l.text[2..len(l.text)] }
+            plant inner = after.trim_start()
+            plant inner_indent = indent + len(l.text) - len(inner)
+            if inner != "" and not inner.starts_with("#") and (self.key_end(inner) != -1 or inner == "-" or inner.starts_with("- ")) {
+                # '- key: value' starts a map (or '- - x' a list) at the item's column.
+                l.indent = inner_indent
+                l.text = inner
+                items.push(self.value(inner_indent))
+                continue
+            }
+            self.pos += 1
+            items.push(self.after_key(inner, indent, l.number, bad))
+        }
+        return items
+    }
+
+    branch block_scalar(style: str, indent: int, number: int) -> Json {
+        plant raw: list[_Line] = []
+        while self.more() {
+            plant l = self.lines[self.pos]
+            if l.text != "" and l.indent <= indent {
+                break
+            }
+            raw.push(l)
+            self.pos += 1
+        }
+        plant body_indent = -1
+        for l in raw {
+            if l.text != "" {
+                body_indent = l.indent
+                break
+            }
+        }
+        plant texts: list[str] = []
+        for l in raw {
+            if l.text == "" {
+                texts.push(" ".repeat(_max(0, l.indent - body_indent)))
+            } else {
+                texts.push(" ".repeat(l.indent - body_indent) + l.text)
+            }
+        }
+        # Trailing empty lines matter only to the '+' chomping.
+        plant trailing = 0
+        while len(texts) > 0 and texts[len(texts) - 1].trim() == "" {
+            texts.pop()
+            trailing += 1
+        }
+        if body_indent == -1 {
+            return ""
+        }
+        plant out = ""
+        if style.starts_with("|") {
+            out = texts.join("\n")
+        } else {
+            plant i = 0
+            while i < len(texts) {
+                plant t = texts[i]
+                if i > 0 {
+                    plant prev = texts[i - 1]
+                    if t == "" or t.starts_with(" ") or prev.starts_with(" ") {
+                        out += "\n"
+                    } else if prev != "" {
+                        out += " "
+                    }
+                }
+                out += t
+                i += 1
+            }
+        }
+        if style.ends_with("-") {
+            return out
+        }
+        if style.ends_with("+") {
+            return out + "\n".repeat(trailing + 1)
+        }
+        return out + "\n"
+    }
+}
+
+branch _max(a: int, b: int) -> int => if a > b { a } else { b }
+
+## The YAML subset in `text` as a `Json` map (an empty map for empty
+## text). `first_line` is the line number of the text's first line, for
+## error messages. Throws a `ParseError` naming the line for anything
+## outside the subset.
+branch parse(text: str, first_line: int = 1) -> Json {
+    plant lines: list[_Line] = []
+    plant in_block = bad
+    for i, raw in text.split("\n").enumerate() {
+        plant number = first_line + i
+        plant line = if raw.ends_with("\r") { raw[0..len(raw) - 1] } else { raw }
+        plant content = line.trim_start()
+        plant indent = len(line) - len(content)
+        if line[0..indent].contains("\t") {
+            _fail(number, "tabs can't indent YAML; use spaces")
+        }
+        plant body = content.trim_end()
+        # Blank lines and comments are kept only where a block scalar may need them.
+        if body == "" {
+            lines.push(_Line(indent, "", number))
+            continue
+        }
+        if body.starts_with("#") {
+            lines.push(_Line(indent, body, number, comment: good))
+            continue
+        }
+        if body == "---" or body == "..." {
+            _fail(number, "only one YAML document is allowed")
+        }
+        lines.push(_Line(indent, body, number))
+        in_block = good
+    }
+    if not in_block {
+        plant empty: map[str, Json] = {:}
+        return empty
+    }
+    plant b = _Block(_drop_blank_outside_scalars(lines))
+    plant first = b.lines[0]
+    if first.indent != 0 {
+        _fail(first.number, "the first key must not be indented")
+    }
+    if b.is_item(first) {
+        _fail(first.number, "front matter must be a map of keys, not a list")
+    }
+    if b.key_end(first.text) == -1 {
+        _fail(first.number, "expected 'key: value'")
+    }
+    plant data = b.mapping(0)
+    if b.more() {
+        _fail(b.lines[b.pos].number, "this line is indented less than the first key")
+    }
+    return data
+}
+
+# Blank and comment lines matter only inside block scalars ('|' and '>'),
+# so they are kept only after a line ending in one of those markers.
+branch _drop_blank_outside_scalars(lines: list[_Line]) -> list[_Line] {
+    plant out: list[_Line] = []
+    plant scalar_indent = -1
+    for l in lines {
+        if scalar_indent != -1 {
+            if l.text == "" or l.indent > scalar_indent {
+                l.comment = bad
+                out.push(l)
+                continue
+            }
+            scalar_indent = -1
+        }
+        if l.text == "" or l.comment {
+            continue
+        }
+        out.push(l)
+        plant bare = _strip_comment(l.text)
+        for marker in ["|", "|-", "|+", ">", ">-", ">+"] {
+            if bare.ends_with(": {marker}") or bare.ends_with("- {marker}") or bare == "- {marker}" {
+                scalar_indent = l.indent
+            }
+        }
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- writing
+
+branch _needs_quotes(s: str) -> bool {
+    if s == "" or s.trim() != s {
+        return good
+    }
+    plant reread = try _plain(s, 0)
+    if plant r = reread {
+        if type_of(r) != "str" {
+            return good
+        }
+    } else {
+        return good
+    }
+    if s == "-" or s == "~" or "[]\{\}\"',&*!|>%@`#?".contains(s[0]) or s.starts_with("- ") {
+        return good
+    }
+    if s.contains(": ") or s.ends_with(":") or s.contains(" #") or s.contains("\n") or s.contains("\t") {
+        return good
+    }
+    for ch in s.chars() {
+        if utf8.code(ch) < 32 {
+            return good
+        }
+    }
+    return bad
+}
+
+branch _scalar(v: Json) -> str {
+    plant t = type_of(v)
+    if t == "none" {
+        return "null"
+    }
+    if t == "bool" {
+        return if v.bool() ?? bad { "true" } else { "false" }
+    }
+    if t == "str" {
+        plant s = v.str() ?? ""
+        return if _needs_quotes(s) { json.stringify(s) } else { s }
+    }
+    if t == "float" {
+        plant f = v.float() ?? 0.0
+        plant text = json.stringify(f)
+        if not text.contains(".") and not text.contains("e") {
+            return text + ".0"
+        }
+        return text
+    }
+    return json.stringify(v)
+}
+
+branch _is_empty_or_scalar(v: Json) -> bool {
+    plant t = v.type_name()
+    return (t != "list" and t != "object") or v.len() == 0
+}
+
+branch _inline(v: Json) -> str {
+    plant t = v.type_name()
+    if t == "list" {
+        return "[]"
+    }
+    if t == "object" {
+        return "\{\}"
+    }
+    return _scalar(v)
+}
+
+branch _key(k: str) -> str => if _needs_quotes(k) or k.contains(":") { json.stringify(k) } else { k }
+
+branch _write_map(v: Json, indent: int, first_prefix: str) -> list[str] {
+    plant out: list[str] = []
+    plant pad = " ".repeat(indent)
+    for i, k in v.keys().enumerate() {
+        plant lead = if i == 0 { first_prefix } else { pad }
+        plant item = v.get(k)
+        if _is_empty_or_scalar(item) {
+            out.push("{lead}{_key(k)}: {_inline(item)}")
+        } else if item.type_name() == "list" {
+            out.push("{lead}{_key(k)}:")
+            for line in _write_list(item, indent) {
+                out.push(line)
+            }
+        } else {
+            out.push("{lead}{_key(k)}:")
+            for line in _write_map(item, indent + 2, " ".repeat(indent + 2)) {
+                out.push(line)
+            }
+        }
+    }
+    return out
+}
+
+branch _write_list(v: Json, indent: int) -> list[str] {
+    plant out: list[str] = []
+    plant pad = " ".repeat(indent)
+    for item in v.list() ?? [] {
+        if _is_empty_or_scalar(item) {
+            out.push("{pad}- {_inline(item)}")
+        } else if item.type_name() == "list" {
+            out.push("{pad}-")
+            for line in _write_list(item, indent + 2) {
+                out.push(line)
+            }
+        } else {
+            for line in _write_map(item, indent + 2, "{pad}- ") {
+                out.push(line)
+            }
+        }
+    }
+    return out
+}
+
+## `data`, a `Json` map, as YAML in the subset `parse` reads, one key per
+## line, ending with a line break (or "" for an empty map). Throws a
+## `ValueError` if `data` isn't a map.
+branch stringify(data: Json) -> str {
+    if data.type_name() != "object" {
+        throw ValueError("frontmatter: YAML front matter must be a map, not {data.type_name()}")
+    }
+    plant out = _write_map(data, 0, "")
+    if len(out) == 0 {
+        return ""
+    }
+    return out.join("\n") + "\n"
+}

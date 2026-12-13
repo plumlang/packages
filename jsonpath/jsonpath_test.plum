@@ -1,0 +1,198 @@
+seed test
+seed json
+seed ./jsonpath
+
+# The bookstore of RFC 9535, section 1.5 (Goessner's original example).
+branch _store() -> Json {
+    plant store: Json = {"store": {"book": [{"category": "reference", "author": "Nigel Rees", "title": "Sayings of the Century", "price": 8.95}, {"category": "fiction", "author": "Evelyn Waugh", "title": "Sword of Honour", "price": 12.99}, {"category": "fiction", "author": "Herman Melville", "title": "Moby Dick", "isbn": "0-553-21311-3", "price": 8.99}, {"category": "fiction", "author": "J. R. R. Tolkien", "title": "The Lord of the Rings", "isbn": "0-395-19395-8", "price": 22.99}], "bicycle": {"color": "red", "price": 399}}}
+    return store
+}
+
+branch _strs(values: list[Json]) -> list[str] => values.map((v) => v.str() ?? json.stringify(v))
+
+branch _same(got: list[Json], want: Json) {
+    plant g: Json = got
+    assert(g == want, "got {json.stringify(g)}, want {json.stringify(want)}")
+}
+
+branch _invalid(path: str) {
+    plant e = test.throws(() => {
+        jsonpath.compile(path)
+    })
+    assert(e is ParseError, "{path}: {type_of(e)}")
+}
+
+branch test_rfc_authors() {
+    plant all = ["Nigel Rees", "Evelyn Waugh", "Herman Melville", "J. R. R. Tolkien"]
+    assert(_strs(jsonpath.query(_store(), "$.store.book[*].author")) == all)
+    assert(_strs(jsonpath.query(_store(), "$..author")) == all)
+}
+
+branch test_rfc_store_contents() {
+    plant things = jsonpath.query(_store(), "$.store.*")
+    assert(len(things) == 2)
+    assert(things[0].type_name() == "list" and things[1].get("color").str() == "red")
+    plant prices = jsonpath.query(_store(), "$.store..price")
+    _same(prices, [8.95, 12.99, 8.99, 22.99, 399])
+}
+
+branch test_rfc_third_book() {
+    assert(jsonpath.first(_store(), "$..book[2]").get("title").str() == "Moby Dick")
+    assert(_strs(jsonpath.query(_store(), "$..book[2].author")) == ["Herman Melville"])
+    assert(len(jsonpath.query(_store(), "$..book[2].publisher")) == 0)
+    assert(jsonpath.first(_store(), "$..book[-1]").get("title").str() == "The Lord of the Rings")
+}
+
+branch test_rfc_first_two_books() {
+    plant a = jsonpath.query(_store(), "$..book[0,1]")
+    plant b = jsonpath.query(_store(), "$..book[:2]")
+    assert(len(a) == 2 and len(b) == 2)
+    assert(_strs(a.map((v) => v.get("title"))) == ["Sayings of the Century", "Sword of Honour"])
+    plant ga: Json = a
+    plant gb: Json = b
+    assert(ga == gb)
+}
+
+branch test_rfc_filters() {
+    assert(_strs(jsonpath.query(_store(), "$..book[?@.isbn].title")) == ["Moby Dick", "The Lord of the Rings"])
+    assert(_strs(jsonpath.query(_store(), "$..book[?@.price<10].title")) == ["Sayings of the Century", "Moby Dick"])
+    assert(len(jsonpath.query(_store(), "$..*")) == 27)
+}
+
+branch test_rfc_normalized_paths() {
+    plant paths = jsonpath.paths(_store(), "$..book[?@.price<10]")
+    assert(paths == ["$['store']['book'][0]", "$['store']['book'][2]"], "{paths}")
+    plant nodes = jsonpath.nodes(_store(), "$.store.bicycle.color")
+    assert(len(nodes) == 1 and nodes[0].path == "$['store']['bicycle']['color']")
+    assert(nodes[0].to_str() == "$['store']['bicycle']['color'] = \"red\"", nodes[0].to_str())
+}
+
+branch test_root_and_names() {
+    plant doc: Json = {"a": {"b c": 1, "it's": 2, "é": 3, "x": none}}
+    _same(jsonpath.query(doc, "$"), [doc])
+    _same(jsonpath.query(doc, "$.a['b c']"), [1])
+    _same(jsonpath.query(doc, "$.a[\"it's\"]"), [2])
+    _same(jsonpath.query(doc, "$.a['it\\'s']"), [2])
+    _same(jsonpath.query(doc, "$.a.é"), [3])
+    _same(jsonpath.query(doc, "$.a.x"), [none])
+    _same(jsonpath.query(doc, "$.missing"), [])
+    _same(jsonpath.query(doc, "$.a['\\u00e9']"), [3])
+    assert(jsonpath.paths(doc, "$.a[\"it's\"]") == ["$['a']['it\\'s']"])
+}
+
+branch test_indexes_and_slices() {
+    plant xs: Json = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    _same(jsonpath.query(xs, "$[0]"), [0])
+    _same(jsonpath.query(xs, "$[-1]"), [9])
+    _same(jsonpath.query(xs, "$[-10]"), [0])
+    _same(jsonpath.query(xs, "$[10]"), [])
+    _same(jsonpath.query(xs, "$[-11]"), [])
+    _same(jsonpath.query(xs, "$[1:3]"), [1, 2])
+    _same(jsonpath.query(xs, "$[7:]"), [7, 8, 9])
+    _same(jsonpath.query(xs, "$[:2]"), [0, 1])
+    _same(jsonpath.query(xs, "$[::3]"), [0, 3, 6, 9])
+    _same(jsonpath.query(xs, "$[-3:]"), [7, 8, 9])
+    _same(jsonpath.query(xs, "$[::-1]"), [9, 8, 7, 6, 5, 4, 3, 2, 1, 0])
+    _same(jsonpath.query(xs, "$[5:1:-2]"), [5, 3])
+    _same(jsonpath.query(xs, "$[1:5:0]"), [])
+    _same(jsonpath.query(xs, "$[5:1]"), [])
+    _same(jsonpath.query(xs, "$[0, 0, -1]"), [0, 0, 9])
+    _same(jsonpath.query(xs, "$[ 1 : 3 ]"), [1, 2])
+    plant obj: Json = {"a": 1}
+    _same(jsonpath.query(obj, "$[0]"), [])
+    _same(jsonpath.query(obj, "$[0:1]"), [])
+}
+
+branch test_wildcards_and_descendants() {
+    plant doc: Json = {"o": {"j": 1, "k": 2}, "a": [5, 3, [{"j": 4}, {"k": 6}]]}
+    _same(jsonpath.query(doc, "$.o.*"), [1, 2])
+    _same(jsonpath.query(doc, "$..j"), [1, 4])
+    _same(jsonpath.query(doc, "$..[0]"), [5, {"j": 4}])
+    _same(jsonpath.query(doc, "$.o[*, 'j']"), [1, 2, 1])
+    plant paths = jsonpath.paths(doc, "$.a..*")
+    assert(paths == ["$['a'][0]", "$['a'][1]", "$['a'][2]", "$['a'][2][0]", "$['a'][2][1]", "$['a'][2][0]['j']", "$['a'][2][1]['k']"], "{paths}")
+}
+
+branch test_filter_comparisons() {
+    plant doc: Json = [{"n": 1}, {"n": 2.5}, {"n": "2"}, {"n": none}, {"n": good}, {"m": 1}, {"n": [1]}, {"n": {"x": 1}}]
+    assert(jsonpath.paths(doc, "$[?@.n == 1]") == ["$[0]"])
+    assert(jsonpath.paths(doc, "$[?@.n > 1]") == ["$[1]"])
+    assert(jsonpath.paths(doc, "$[?@.n <= 2.5]") == ["$[0]", "$[1]"])
+    assert(jsonpath.paths(doc, "$[?@.n == '2']") == ["$[2]"])
+    assert(jsonpath.paths(doc, "$[?@.n == null]") == ["$[3]"])
+    assert(jsonpath.paths(doc, "$[?@.n == true]") == ["$[4]"])
+    assert(jsonpath.paths(doc, "$[?@.n != 1]").contains("$[5]"))
+    assert(jsonpath.paths(doc, "$[?@.n == @.missing]") == ["$[5]"], "nothing == nothing")
+    _invalid("$[?@.n == [1]]")
+}
+
+branch test_filter_logic() {
+    plant doc: Json = [{"a": 1, "b": 2}, {"a": 1}, {"b": 2}, {:}]
+    assert(jsonpath.paths(doc, "$[?@.a && @.b]") == ["$[0]"])
+    assert(jsonpath.paths(doc, "$[?@.a || @.b]") == ["$[0]", "$[1]", "$[2]"])
+    assert(jsonpath.paths(doc, "$[?!@.a]") == ["$[2]", "$[3]"])
+    assert(jsonpath.paths(doc, "$[?!(@.a || @.b)]") == ["$[3]"])
+    assert(jsonpath.paths(doc, "$[?(@.a == 1) && !(@.b)]") == ["$[1]"])
+    assert(jsonpath.paths(doc, "$[?@.a == 1 || @.b == 2 && @.a]") == ["$[0]", "$[1]"])
+}
+
+branch test_filter_on_objects_and_root() {
+    plant doc: Json = {"limit": 2, "items": {"x": {"v": 1}, "y": {"v": 3}}}
+    assert(jsonpath.paths(doc, "$.items[?@.v > $.limit]") == ["$['items']['y']"])
+    _same(jsonpath.query(doc, "$.items[?@.v < $.limit].v"), [1])
+}
+
+branch test_functions() {
+    plant doc: Json = [{"s": "abc", "l": [1, 2]}, {"s": "é", "l": []}, {"s": 5}, {"tags": ["a", "b", "c"]}]
+    assert(jsonpath.paths(doc, "$[?length(@.s) == 3]") == ["$[0]"])
+    assert(jsonpath.paths(doc, "$[?length(@.s) == 1]") == ["$[1]"], "length counts characters")
+    assert(jsonpath.paths(doc, "$[?length(@.l) >= 0]") == ["$[0]", "$[1]"])
+    assert(jsonpath.paths(doc, "$[?count(@.tags[*]) == 3]") == ["$[3]"])
+    assert(jsonpath.paths(doc, "$[?count(@.*) == 2]") == ["$[0]", "$[1]"])
+    assert(jsonpath.paths(doc, "$[?value(@..s) == 5]") == ["$[2]"])
+    plant e = test.throws(() => {
+        jsonpath.compile("$[?match(@.s, 'a.*')]")
+    })
+    assert(e is ValueError and e.message.contains("regular expressions"), e.message)
+}
+
+branch test_invalid_queries() {
+    for path in ["", " $", "$ ", "store", "$.", "$..", "$[", "$[]", "$['a'", "$[01]", "$[-0]", "$[1.5]", "$.a[?@.b ==]", "$[?@.b]]", "$[?1]", "$[?length(@.a)]", "$[?@.* == 1]", "$[?@..a == 1]", "$[?@.a == $..b]", "$[?count(1) == 1]", "$[?unknown(@.a)]", "$[?@.a = 1]", "$[9007199254740992]", "$['\\x']", "$['\\uD800']", "$.1a", "$[?@[ 0 ] == 1]", "$[?(@.a]", "$[?@.a == 01]"] {
+        _invalid(path)
+    }
+    assert(not jsonpath.is_valid("$.a["))
+    assert(jsonpath.is_valid("$.a[1:2:3]"))
+    plant why = jsonpath.problem("$[01]") ?? ""
+    assert(why.contains("leading zero") and why.contains("character 3"), why)
+    assert(jsonpath.problem("$..book[?@.price<10]") == none)
+}
+
+branch test_compiled_reuse() {
+    plant p = jsonpath.compile("$.items[?@.done == false].name")
+    plant a: Json = {"items": [{"name": "x", "done": bad}, {"name": "y", "done": good}]}
+    plant b: Json = {"items": [{"name": "z", "done": bad}]}
+    assert(_strs(p.query(a)) == ["x"])
+    assert(_strs(p.query(b)) == ["z"])
+    assert(p.paths(b) == ["$['items'][0]['name']"])
+    assert(p.first(json.parse("\{\}")).is_null())
+    assert(str(p) == "$.items[?@.done == false].name")
+    assert(not p.is_singular())
+    assert(jsonpath.compile("$.a[0]['b']").is_singular())
+}
+
+branch test_normalized_path() {
+    plant parts: list[Json] = ["a", 0, "it's", "line\nbreak", "\u{1}"]
+    assert(jsonpath.normalized_path(parts) == "$['a'][0]['it\\'s']['line\\nbreak']['\\u0001']", jsonpath.normalized_path(parts))
+    assert(jsonpath.normalized_path([]) == "$")
+    plant bad_parts: list[Json] = [1.5]
+    plant e = test.throws(() => {
+        jsonpath.normalized_path(bad_parts)
+    })
+    assert(e is ValueError)
+}
+
+branch test_whitespace() {
+    plant doc: Json = {"a": [{"b": 1}, {"b": 2}]}
+    _same(jsonpath.query(doc, "$ .a [ ?@.b == 2 ] .b"), [2])
+    _same(jsonpath.query(doc, "$.a[?@.b==1||@.b==2].b"), [1, 2])
+}

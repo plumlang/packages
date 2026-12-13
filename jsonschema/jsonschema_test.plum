@@ -1,0 +1,243 @@
+seed test
+seed json
+seed ./jsonschema
+
+# Each case is [instance, expected validity]; like the JSON Schema Test Suite.
+branch _cases(schema: Json, cases: list[list[Json]]) {
+    for c in cases {
+        plant want = c[1].bool() ?? bad
+        plant errors = jsonschema.validate(c[0], schema)
+        plant shown = errors.map((e) => e.to_str()).join("; ")
+        assert((len(errors) == 0) == want, "{json.stringify(c[0])} against {json.stringify(schema)}: want valid={want}, got [{shown}]")
+    }
+}
+
+branch _messages(instance: Json, schema: Json) -> list[str] => jsonschema.validate(instance, schema).map((e) => e.to_str())
+
+branch test_type_name() {
+    plant values: list[Json] = [none, good, 1, 1.0, 1.5, "s", [1], {"a": 1}]
+    plant want = ["null", "boolean", "integer", "integer", "number", "string", "array", "object"]
+    for i, v in values.enumerate() {
+        assert(jsonschema.type_name(v) == want[i], "{json.stringify(v)}: {jsonschema.type_name(v)}")
+    }
+    plant big = json.parse("1e20")
+    assert(jsonschema.type_name(big) == "integer")
+}
+
+branch test_type() {
+    _cases({"type": "integer"}, [[1, good], [1.0, good], [1.5, bad], ["1", bad], [none, bad]])
+    _cases({"type": "number"}, [[1, good], [1.5, good], ["1", bad]])
+    _cases({"type": "string"}, [["", good], [1, bad]])
+    _cases({"type": "boolean"}, [[good, good], [0, bad]])
+    _cases({"type": "null"}, [[none, good], [bad, bad], [0, bad]])
+    _cases({"type": "array"}, [[[1], good], [{"a": 1}, bad]])
+    _cases({"type": "object"}, [[{"a": 1}, good], [[1], bad]])
+    _cases({"type": ["string", "null"]}, [["x", good], [none, good], [1, bad]])
+}
+
+branch test_type_message() {
+    plant m = _messages("x", {"type": "integer"})
+    assert(m == ["(root): expected integer, got string"], json.stringify(m))
+    plant multi = _messages(1, {"type": ["string", "null"]})
+    assert(multi == ["(root): expected one of string, null, got integer"], json.stringify(multi))
+}
+
+branch test_boolean_schemas() {
+    _cases(good, [[1, good], [none, good]])
+    _cases(bad, [[1, bad], [none, bad]])
+    _cases({"properties": {"x": bad}}, [[{"y": 1}, good], [{"x": 1}, bad]])
+}
+
+branch test_enum_and_const() {
+    _cases({"enum": [1, "a", none, [1, 2], {"k": "v"}]}, [[1, good], [1.0, good], ["a", good], [none, good], [[1, 2], good], [{"k": "v"}, good], [2, bad], [[2, 1], bad], [{"k": "w"}, bad], [bad, bad]])
+    _cases({"const": {"a": [1, good]}}, [[{"a": [1, good]}, good], [{"a": [1, bad]}, bad]])
+    _cases({"const": bad}, [[bad, good], [0, bad]])
+    plant m = _messages(3, {"enum": [1, 2]})
+    assert(m == ["(root): 3 is not one of [1,2]"], json.stringify(m))
+}
+
+branch test_numbers() {
+    _cases({"minimum": 1.1}, [[1.1, good], [2, good], [0.6, bad], ["x", good]])
+    _cases({"maximum": 3}, [[3, good], [3.5, bad]])
+    _cases({"exclusiveMinimum": 1.1}, [[1.2, good], [1.1, bad]])
+    _cases({"exclusiveMaximum": 3.0}, [[2.2, good], [3.0, bad]])
+    _cases({"minimum": 1, "exclusiveMinimum": good}, [[1, bad], [1.5, good]])
+    _cases({"maximum": 3, "exclusiveMaximum": good}, [[3, bad], [2, good]])
+    _cases({"multipleOf": 2}, [[10, good], [7, bad], ["foo", good]])
+    _cases({"multipleOf": 1.5}, [[0, good], [4.5, good], [35, bad]])
+    _cases({"multipleOf": 0.0001}, [[0.0075, good], [0.00751, bad]])
+    _cases({"multipleOf": 0.1}, [[0.3, good], [1.7, good]])
+    _cases({"type": "integer", "multipleOf": 0.123456789}, [[1_000_000_000, bad]])
+    _cases({"multipleOf": 0.25}, [[8.75, good], [8.75000000000001, bad]])
+    _cases({"multipleOf": 1}, [[1e-20, bad], [0, good], [-3, good]])
+    _cases({"multipleOf": 1e-8}, [[1.5e-8, bad], [3e-8, good]])
+    _cases({"multipleOf": 0.123456789}, [[1e308, bad]])
+}
+
+branch test_number_messages() {
+    plant m = _messages({"age": -1}, {"properties": {"age": {"minimum": 0}}})
+    assert(m == ["/age: -1 is less than the minimum 0"], json.stringify(m))
+    plant e = jsonschema.validate(-1, {"minimum": 0})[0]
+    assert(e.keyword == "minimum" and e.path == "" and e.schema_path == "#/minimum", e.schema_path)
+}
+
+branch test_strings() {
+    _cases({"minLength": 2}, [["ab", good], ["a", bad], ["é", bad], ["😀😀", good], [1, good]])
+    _cases({"maxLength": 2}, [["ab", good], ["abc", bad], ["éé", good]])
+}
+
+branch test_arrays() {
+    _cases({"minItems": 1}, [[[1], good], [[], bad], ["x", good]])
+    _cases({"maxItems": 2}, [[[1, 2], good], [[1, 2, 3], bad]])
+    _cases({"uniqueItems": good}, [[[1, 2], good], [[1, 1], bad], [[1, 1.0], bad], [[{"a": 1}, {"a": 1}], bad], [[[1], [2]], good], [[], good]])
+    _cases({"items": {"type": "integer"}}, [[[1, 2], good], [[1, "x"], bad], [[], good]])
+    _cases({"items": bad}, [[[], good], [[1], bad]])
+}
+
+branch test_tuples() {
+    _cases({"prefixItems": [{"type": "integer"}, {"type": "string"}], "items": bad}, [[[1, "a"], good], [[1], good], [["a", 1], bad], [[1, "a", 2], bad]])
+    _cases({"items": [{"type": "integer"}], "additionalItems": {"type": "string"}}, [[[1, "a", "b"], good], [[1, 2], bad]])
+    _cases({"items": [{"type": "integer"}]}, [[[1, 2, "x"], good]])
+}
+
+branch test_contains() {
+    _cases({"contains": {"minimum": 5}}, [[[3, 4, 5], good], [[2, 3], bad], [[], bad], ["x", good]])
+    _cases({"contains": {"const": 1}, "minContains": 2, "maxContains": 3}, [[[1, 1], good], [[1], bad], [[1, 1, 1, 1], bad]])
+}
+
+branch test_objects() {
+    plant schema: Json = {"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "integer", "minimum": 0}}, "required": ["name"], "additionalProperties": bad}
+    _cases(schema, [[{"name": "Ada", "age": 36}, good], [{"name": "Ada"}, good], [{"age": 36}, bad], [{"name": 1}, bad], [{"name": "Ada", "extra": 1}, bad], [{"name": "Ada", "age": -1}, bad]])
+    plant m = _messages({"age": "x", "extra": 1}, schema)
+    assert(m == ["(root): the property 'name' is required", "/age: expected integer, got string", "/extra: the property 'extra' is not allowed"], json.stringify(m))
+}
+
+branch test_additional_properties_schema() {
+    _cases({"properties": {"a": {:}}, "additionalProperties": {"type": "boolean"}}, [[{"a": 1, "b": good}, good], [{"a": 1, "b": 1}, bad]])
+}
+
+branch test_property_counts_and_names() {
+    _cases({"minProperties": 1, "maxProperties": 2}, [[{"a": 1}, good], [{:}, bad], [{"a": 1, "b": 2, "c": 3}, bad], [[], good]])
+    _cases({"propertyNames": {"maxLength": 3}}, [[{"abc": 1}, good], [{"abcd": 1}, bad]])
+}
+
+branch test_dependencies() {
+    _cases({"dependentRequired": {"credit_card": ["billing_address"]}}, [[{"credit_card": 1, "billing_address": "x"}, good], [{"credit_card": 1}, bad], [{"name": 1}, good]])
+    _cases({"dependentSchemas": {"bar": {"properties": {"foo": {"type": "integer"}}}}}, [[{"bar": 1, "foo": 1}, good], [{"bar": 1, "foo": "x"}, bad], [{"foo": "x"}, good]])
+    _cases({"dependencies": {"a": ["b"], "c": {"required": ["d"]}}}, [[{"a": 1, "b": 1}, good], [{"a": 1}, bad], [{"c": 1}, bad], [{"c": 1, "d": 1}, good]])
+}
+
+branch test_json_pointer_paths() {
+    plant schema: Json = {"properties": {"a/b": {"properties": {"c~d": {"type": "integer"}}}, "list": {"items": {"type": "string"}}}}
+    plant instance: Json = {"a/b": {"c~d": "x"}, "list": ["ok", 2]}
+    plant errors = jsonschema.validate(instance, schema)
+    assert(len(errors) == 2)
+    assert(errors[0].path == "/a~1b/c~0d", errors[0].path)
+    assert(errors[0].schema_path == "#/properties/a~1b/properties/c~0d/type", errors[0].schema_path)
+    assert(errors[1].path == "/list/1", errors[1].path)
+    assert(errors[1].schema_path == "#/properties/list/items/type", errors[1].schema_path)
+    assert(jsonschema.escape_pointer("a/~b") == "a~1~0b")
+}
+
+branch test_combinators() {
+    _cases({"allOf": [{"type": "integer"}, {"minimum": 2}]}, [[3, good], [1, bad], [2.5, bad]])
+    _cases({"anyOf": [{"type": "string"}, {"minimum": 2}]}, [["x", good], [3, good], [1, bad]])
+    _cases({"oneOf": [{"type": "integer"}, {"minimum": 2}]}, [[1, good], [2.5, good], [3, bad], [1.5, bad]])
+    _cases({"not": {"type": "integer"}}, [["x", good], [1, bad]])
+    plant m = _messages(3, {"oneOf": [{"type": "integer"}, {"minimum": 2}]})
+    assert(m == ["(root): the value matches 2 schemas in 'oneOf' (numbers 0, 1), not exactly one"], json.stringify(m))
+    plant none_match = _messages(1, {"anyOf": [{"type": "string"}, {"minimum": 2}]})
+    assert(none_match == ["(root): the value matches none of the 2 schemas in 'anyOf'"], json.stringify(none_match))
+}
+
+branch test_if_then_else() {
+    plant schema: Json = {"if": {"properties": {"country": {"const": "US"}}}, "then": {"required": ["zip"]}, "else": {"required": ["postcode"]}}
+    _cases(schema, [[{"country": "US", "zip": "1"}, good], [{"country": "US"}, bad], [{"country": "NL", "postcode": "1"}, good], [{"country": "NL"}, bad]])
+    _cases({"then": {"type": "string"}}, [[1, good]])
+}
+
+branch test_refs() {
+    plant schema: Json = {"$defs": {"positive": {"type": "integer", "minimum": 1}}, "definitions": {"name": {"type": "string"}}, "properties": {"n": {"$ref": "#/$defs/positive"}, "s": {"$ref": "#/definitions/name"}}}
+    _cases(schema, [[{"n": 1, "s": "x"}, good], [{"n": 0}, bad], [{"s": 1}, bad]])
+    plant errors = jsonschema.validate({"n": 0}, schema)
+    assert(errors[0].schema_path == "#/$defs/positive/minimum", errors[0].schema_path)
+}
+
+branch test_recursive_ref() {
+    plant tree_schema: Json = {"type": "object", "properties": {"value": {"type": "integer"}, "children": {"type": "array", "items": {"$ref": "#"}}}, "required": ["value"]}
+    plant ok: Json = {"value": 1, "children": [{"value": 2, "children": [{"value": 3}]}]}
+    plant broken: Json = {"value": 1, "children": [{"value": 2, "children": [{"value": "x"}]}]}
+    assert(jsonschema.is_valid(ok, tree_schema))
+    plant errors = jsonschema.validate(broken, tree_schema)
+    assert(len(errors) == 1 and errors[0].path == "/children/0/children/0/value", errors[0].path)
+}
+
+branch test_ref_escapes_and_index() {
+    plant schema: Json = {"$defs": {"a/b": {"type": "integer"}, "percent%": {"type": "string"}, "list": [{"type": "null"}]}, "properties": {"x": {"$ref": "#/$defs/a~1b"}, "y": {"$ref": "#/$defs/percent%25"}, "z": {"$ref": "#/$defs/list/0"}}}
+    _cases(schema, [[{"x": 1, "y": "s", "z": none}, good], [{"x": "1"}, bad], [{"y": 1}, bad], [{"z": 1}, bad]])
+}
+
+branch test_bad_refs() {
+    plant remote = test.throws(() => {
+        jsonschema.validate(1, {"$ref": "http://example.com/s.json"})
+    })
+    assert(remote is ValueError and remote.message.contains("only local"), remote.message)
+    plant missing = test.throws(() => {
+        jsonschema.validate(1, {"$ref": "#/$defs/nope"})
+    })
+    assert(missing is ValueError and missing.message.contains("points to nothing"), missing.message)
+    plant loop = test.throws(() => {
+        jsonschema.validate(1, {"$ref": "#"})
+    })
+    assert(loop is ValueError and loop.message.contains("refers to itself"), loop.message)
+}
+
+branch test_malformed_schema() {
+    plant e = test.throws(() => {
+        jsonschema.validate(1, 42)
+    })
+    assert(e is ValueError, "{type_of(e)}")
+    plant inner = test.throws(() => {
+        jsonschema.validate({"a": 1}, {"properties": {"a": 5}})
+    })
+    assert(inner is ValueError and inner.message.contains("#/properties/a"), inner.message)
+}
+
+branch test_unsupported_keywords() {
+    plant schema: Json = {"type": "string", "pattern": "^a", "properties": {"d": {"format": "date"}}, "enum": [{"pattern": 1}]}
+    assert(jsonschema.is_valid("bcd", schema) == bad)
+    assert(jsonschema.is_valid({"d": "nope"}, {"properties": {"d": {"format": "date"}}}))
+    plant found = jsonschema.unsupported_keywords(schema)
+    assert(found.sorted() == ["format", "pattern"], json.stringify(found))
+    plant e = test.throws(() => {
+        jsonschema.validate("a", {"pattern": "^a"}, strict: good)
+    })
+    assert(e is ValueError and e.message.contains("'pattern'"), e.message)
+    plant unknown = test.throws(() => {
+        jsonschema.validate("a", {"tpye": "string"}, strict: good)
+    })
+    assert(unknown.message.contains("unknown"), unknown.message)
+    assert(jsonschema.is_valid(1, {"title": "T", "description": "D", "$schema": "x", "default": 1, "$defs": {:}}, strict: good))
+}
+
+branch test_check_throws_with_every_error() {
+    jsonschema.check(1, {"type": "integer"})
+    plant e = test.throws(() => {
+        jsonschema.check({"a": "x"}, {"required": ["b"], "properties": {"a": {"type": "integer"}}})
+    })
+    assert(e is ValueError)
+    assert(e.message.contains("(root): the property 'b' is required"), e.message)
+    assert(e.message.contains("/a: expected integer, got string"), e.message)
+}
+
+branch test_errors_do_not_leak_between_calls() {
+    assert(len(jsonschema.validate("x", {"type": "integer"})) == 1)
+    assert(len(jsonschema.validate(1, {"type": "integer"})) == 0)
+}
+
+branch test_parsed_schema() {
+    plant schema = json.parse("\{\"type\": \"object\", \"required\": [\"id\"], \"properties\": \{\"id\": \{\"type\": \"integer\"\}, \"tags\": \{\"type\": \"array\", \"items\": \{\"type\": \"string\"\}, \"uniqueItems\": true\}\}\}")
+    assert(jsonschema.is_valid(json.parse("\{\"id\": 1, \"tags\": [\"a\", \"b\"]\}"), schema))
+    assert(not jsonschema.is_valid(json.parse("\{\"id\": 1.5\}"), schema))
+    assert(not jsonschema.is_valid(json.parse("\{\"id\": 1, \"tags\": [\"a\", \"a\"]\}"), schema))
+}

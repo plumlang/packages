@@ -1,0 +1,10 @@
+[package]
+name = "jsonschema"
+version = "1.0.0"
+entry = "jsonschema.plum"
+description = "Validate Json values against JSON Schema (drafts 4 to 2020-12: types, properties, items, enum, bounds, combinators, local $ref), with JSON-pointer error paths"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["json", "schema", "jsonschema", "validation"]
+plum = ">=2.3"

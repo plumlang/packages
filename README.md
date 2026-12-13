@@ -17,12 +17,16 @@ plum add slugify
 | [base32](base32/) | Base32 encoding (RFC 4648): the standard and extended hex alphabets, and Crockford's for bytes and numbers. |
 | [base58](base58/) | Base58 and Base58Check encoding in the Bitcoin, Flickr and Ripple alphabets. |
 | [figlet](figlet/) | ASCII-art banners: two built-in fonts covering all printable ASCII, and FIGlet .flf fonts with full width, kerning and smushing like the figlet program. |
+| [frontmatter](frontmatter/) | Split YAML (a documented subset), TOML or JSON front matter from Markdown documents, read it as Json, and write it back. |
 | [fuzzy](fuzzy/) | Fuzzy string matching: Levenshtein and Damerau (OSA) distances, Jaro and Jaro-Winkler similarity, and ranked fuzzy search with did-you-mean suggestions. |
 | [humanize](humanize/) | Numbers, sizes and times for people: 1.2 MB, 1,234,567, 5.6M, 1 hour and 2 minutes, 3 minutes ago, 21st, and parsing sizes like 10 KiB back to bytes. |
 | [inflect](inflect/) | English inflection: plurals and singulars of nouns, a/an, ordinals (21st, twenty-first), numbers in words, and camelCase, snake_case, kebab-case and Title Case conversions. |
+| [jsonpath](jsonpath/) | JSONPath (RFC 9535) queries over Json values: names, indexes, slices, wildcards, descendants, filters with comparisons and length/count/value, and normalized paths. |
+| [jsonschema](jsonschema/) | Validate Json values against JSON Schema (drafts 4 to 2020-12: types, properties, items, enum, bounds, combinators, local $ref), with JSON-pointer error paths. |
 | [lorem](lorem/) | Lorem ipsum placeholder text: words, sentences, paragraphs, titles and text of a given length, the same for the same variant on every run and machine. |
 | [roman](roman/) | Roman numerals: encode and decode 1 to 3999, with validation that says what is wrong. |
 | [slugify](slugify/) | Text to URL slugs: lowercase ASCII words joined by `-`, accents folded. |
+| [validate](validate/) | Check emails, URLs, IPv4 and IPv6 addresses, host names, UUIDs and ISO 8601 dates and times, with the reason when one is wrong. |
 
 Each one is listed at `https://plum.elixpo.com/packages/NAME/` once
 published. `tools/check.sh` fails if this table misses a package.
