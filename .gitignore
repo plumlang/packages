@@ -1,0 +1,3 @@
+# plum package's output, and what plum install writes
+*.plumpkg
+plum.lock

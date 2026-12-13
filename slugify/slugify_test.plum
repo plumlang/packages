@@ -1,0 +1,54 @@
+seed ./slugify
+
+branch same(got: str, want: str) {
+    assert(got == want, "got '{got}', want '{want}'")
+}
+
+branch test_words() {
+    same(slugify.slugify("Hello, World!"), "hello-world")
+    same(slugify.slugify("  Plumlang 2.3 is out  "), "plumlang-2-3-is-out")
+    same(slugify.slugify("already-a-slug"), "already-a-slug")
+}
+
+branch test_runs_of_punctuation() {
+    same(slugify.slugify("a -- b __ c...d"), "a-b-c-d")
+    same(slugify.slugify("---"), "")
+    same(slugify.slugify(""), "")
+}
+
+branch test_accents() {
+    same(slugify.slugify("Crème Brûlée"), "creme-brulee")
+    same(slugify.slugify("Ærøskøbing"), "aeroskobing")
+    same(slugify.slugify("Straße"), "strasse")
+    same(slugify.slugify("Łódź"), "lodz")
+}
+
+branch test_apostrophes_and_ampersands() {
+    same(slugify.slugify("Don't Panic"), "dont-panic")
+    same(slugify.slugify("Rock & Roll"), "rock-and-roll")
+}
+
+branch test_other_scripts_are_dropped() {
+    same(slugify.slugify("日本 2026"), "2026")
+    same(slugify.slugify("café ☕ bar"), "cafe-bar")
+}
+
+branch test_separator() {
+    same(slugify.slugify("Hello World", "_"), "hello_world")
+    same(slugify.slugify("Hello World", ""), "helloworld")
+}
+
+branch test_shorten() {
+    same(slugify.shorten("a-very-long-title", 10), "a-very")
+    same(slugify.shorten("short", 10), "short")
+    same(slugify.shorten("supercalifragilistic-word", 5), "super")
+    same(slugify.shorten("a-b", 0), "")
+    same(slugify.shorten("one_two_three", 7, "_"), "one_two")
+}
+
+branch test_is_slug() {
+    assert(slugify.is_slug("hello-world"), "hello-world is a slug")
+    assert(not slugify.is_slug("Hello World"), "Hello World isn't")
+    assert(not slugify.is_slug(""), "the empty text isn't")
+    assert(slugify.is_slug("hello_world", "_"), "with _")
+}

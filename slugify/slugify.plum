@@ -1,0 +1,113 @@
+# slugify: text to URL slugs.
+#
+#   seed slugify
+#   drop(slugify.slugify("Hello, World!"))          # hello-world
+#   drop(slugify.slugify("Crème brûlée", "_"))      # creme_brulee
+#   drop(slugify.shorten("a-very-long-title", 10))  # a-very
+
+# Letters written with plain ASCII letters: accented Latin letters, and
+# those written as two letters. Each entry is the plain letters, a space,
+# then every letter written with them.
+root GROUPS = [
+    "a àáâãäåāăąÀÁÂÃÄÅĀĂĄ",
+    "ae æÆ",
+    "c çćĉčÇĆĈČ",
+    "d ďđðĎĐÐ",
+    "e èéêëēėęěÈÉÊËĒĖĘĚ",
+    "g ğĝģĞĜĢ",
+    "h ĥħĤĦ",
+    "i ìíîïīįıÌÍÎÏĪĮİ",
+    "j ĵĴ",
+    "k ķĶ",
+    "l ĺļľłĹĻĽŁ",
+    "n ñńņňÑŃŅŇ",
+    "o òóôõöøōőÒÓÔÕÖØŌŐ",
+    "oe œŒ",
+    "r ŕřŔŘ",
+    "s śŝşšșŚŜŞŠȘ",
+    "ss ß",
+    "t ţťțŢŤȚ",
+    "th þÞ",
+    "u ùúûüūŭůűųÙÚÛÜŪŬŮŰŲ",
+    "w ŵŴ",
+    "y ýÿŷÝŸŶ",
+    "z źżžŹŻŽ",
+]
+
+branch fold_table() -> map[str, str] {
+    plant table: map[str, str] = {:}
+    for group in GROUPS {
+        plant parts = group.split(" ")
+        for ch in parts[1].chars() {
+            table[ch] = parts[0]
+        }
+    }
+    return table
+}
+
+root FOLD = fold_table()
+
+# A character as plain ASCII: folded if FOLD has it, "and" for '&', and
+# nothing for an apostrophe, so "don't" stays one word.
+branch plain(ch: str) -> str {
+    if ch == "'" or ch == "’" {
+        return ""
+    }
+    if ch == "&" {
+        return " and "
+    }
+    if plant folded = FOLD.get(ch) {
+        return folded
+    }
+    return ch.lower()
+}
+
+# The slug of text: lowercase ASCII letters and digits, each run of
+# anything else made one separator, none at either end.
+branch slugify(text: str, separator: str = "-") -> str {
+    plant out = ""
+    plant gap = false
+    for ch in text.chars() {
+        for c in plain(ch).chars() {
+            if c.is_alpha() or c.is_digit() {
+                if gap and out != "" {
+                    out = out + separator
+                }
+                gap = false
+                out = out + c
+            } else {
+                gap = true
+            }
+        }
+    }
+    return out
+}
+
+# A slug cut to at most max characters, at a separator when it can be, so
+# words stay whole.
+branch shorten(slug: str, max: int, separator: str = "-") -> str {
+    if max <= 0 {
+        return ""
+    }
+    if len(slug) <= max {
+        return slug
+    }
+    if separator == "" {
+        return slug[0..max]
+    }
+    plant out = ""
+    for word in slug.split(separator) {
+        plant next = if out == "" { word } else { out + separator + word }
+        if len(next) > max {
+            break
+        }
+        out = next
+    }
+    if out == "" {
+        return slug[0..max]
+    }
+    return out
+}
+
+# Is text already a slug: not empty, and what slugify makes of it?
+branch is_slug(text: str, separator: str = "-") -> bool => text != "" and slugify(text, separator) == text

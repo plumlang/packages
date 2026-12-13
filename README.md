@@ -1,0 +1,101 @@
+# Plumlang packages
+
+Packages for [Plumlang](https://github.com/plumlang/plumlang), kept by the
+Plumlang project and published on [Orchard](https://github.com/plumlang/registry),
+Plumlang's package registry. Each top-level directory is one package, with
+its own `plum.toml`, tests, README and version, released and published on
+its own.
+
+```sh
+plum add slugify
+```
+
+## Packages
+
+| Package | What it does |
+|---|---|
+| [slugify](slugify/) | Text to URL slugs: lowercase ASCII words joined by `-`, accents folded. |
+
+Each one is listed at `https://plum.elixpo.com/packages/NAME/` once
+published. `tools/check.sh` fails if this table misses a package.
+
+## Layout
+
+```text
+slugify/
+  plum.toml          name = "slugify", version, entry, repository = this repository
+  slugify.plum       the package
+  slugify_test.plum  its tests (plum test)
+  README.md          shown on its Orchard page
+  LICENSE            a copy of ./LICENSE, so the bundle carries it
+tools/
+  check.sh           every package's checks, as CI runs them
+  release.sh         tag a package and open its publish request
+```
+
+The packages must work with the latest **released** `plum` (2.3.0 now):
+Orchard builds them with it, and CI checks them with it.
+
+## Adding a package
+
+1. Make a directory named after the package (a free name on Orchard:
+   lowercase letters, digits and `-`). In it, a `plum.toml`:
+
+   ```toml
+   [package]
+   name = "NAME"
+   version = "0.1.0"
+   entry = "NAME.plum"
+   description = "One line on what it does"
+   license = "Apache-2.0"
+   authors = ["Elixpo <hello@elixpo.com>"]
+   repository = "https://github.com/plumlang/packages"
+   keywords = ["..."]
+   plum = ">=2.3"
+   ```
+
+   then the code, tests in `*_test.plum` files, a `README.md`, and a copy
+   of `LICENSE` (`cp LICENSE NAME/`).
+2. Add a row for it to the table above.
+3. Run the checks with the released `plum`: `sh tools/check.sh NAME`
+   (`plum check` on its entry and lib, `plum fmt --check`, `plum test`,
+   `plum package`).
+4. Open a pull request; CI runs the same checks on every package.
+
+## Releasing and publishing
+
+A package's releases are tags named `NAME-vVERSION`, like
+`slugify-v1.0.0`; each package has its own. To release one, raise
+`version` in its `plum.toml`, merge that to `main`, then, on an up to date
+`main`:
+
+```sh
+sh tools/release.sh NAME
+```
+
+It reads the version from `NAME/plum.toml`; refuses if the working tree
+isn't clean, if `HEAD` isn't `origin/main`, if the tag exists, or if the
+package's checks fail; then creates and pushes the tag `NAME-vVERSION`,
+and opens the publish request on plumlang/registry with `gh issue create`,
+naming the package, this repository, the tag and the directory `NAME`.
+`sh tools/release.sh --link NAME` prints the request's link instead, to
+open in a browser. (`plum publish`, run in the package's directory, prints
+the same link with plum 2.4 and later.)
+
+Orchard's publish workflow then checks out the tag, runs `plum package` in
+the package's directory, checks the name, the owner (the request's author)
+and that the version is new and higher, publishes the bundle it built and
+the index, and replies on the request. Nothing is uploaded: what people
+install is exactly what is in this repository at the tag. A published
+version never changes; fix a mistake with a higher version, and yank the
+bad one with the registry's "Yank a version" form.
+
+## Licence
+
+Apache-2.0 ([LICENSE](LICENSE)); the Plumlang name and marks are not
+licensed by it ([NOTICE](NOTICE)). Contributions are under the same terms;
+sign off your commits (`git commit -s`).
+
+---
+
+An [Elixpo](https://elixpo.com) project.

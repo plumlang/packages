@@ -1,0 +1,36 @@
+Copyright 2026 Elixpo and the Plumlang contributors
+
+This product is licensed under the Apache License, Version 2.0 (see
+./LICENSE). This file records what that licence does NOT grant.
+
+REPOSITORY
+----------
+
+  Name:        plumlang/packages
+  What it is:  Plumlang packages kept by the Plumlang project, one directory
+               each, published one by one on Orchard (plumlang/registry).
+
+TRADEMARKS
+----------
+
+The following are trademarks and brand property of Elixpo and are NOT
+licensed by the Apache License (see its section 6):
+
+  * The name "Plumlang", and "Plum" when used as the name of a programming
+    language, its tools, or its packages.
+  * The Plumlang marks (the plum logos and the lockups that combine them
+    with the name).
+  * The Elixpo name and identity.
+
+You may use, copy, modify and redistribute the code under the Apache
+License, and you may truthfully say that your work supports or works with
+Plumlang. You may NOT, without written permission from Elixpo, publish a
+fork of these packages under the Plumlang name or marks or a confusingly
+similar name, or present it as an official Plumlang package.
+
+Each package's name on Orchard belongs to its owners there, under the
+registry's rules (plumlang/registry). The plum binary (plumlang/plumlang),
+the registry, and the documentation at https://plum.elixpo.com are separate
+projects under their own terms.
+
+Contact: hello@elixpo.com
