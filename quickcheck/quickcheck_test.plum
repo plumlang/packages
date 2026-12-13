@@ -1,0 +1,291 @@
+seed test
+seed json
+seed ./quickcheck as qc
+seed ./random
+
+branch config(seed_value: int = 7, runs: int = 100) -> qc.Config {
+    return qc.Config(runs, seed_value)
+}
+
+branch failure(f: () -> none) -> str {
+    plant e = test.throws(f)
+    assert(e is AssertError, "expected an AssertError, got {type_of(e)}: {e.message}")
+    return e.message
+}
+
+branch test_random_is_reproducible() {
+    plant a = random.seeded(99)
+    plant b = random.seeded(99)
+    for i in 0..100 {
+        assert(a.next_u32() == b.next_u32())
+    }
+    assert(random.seeded(1).next_u32() != random.seeded(2).next_u32())
+    assert(random.seeded(0).state != 0, "seed 0 still works")
+}
+
+branch test_random_ranges() {
+    plant r = random.seeded(5)
+    plant seen = set([0])
+    for i in 0..2000 {
+        plant x = r.int_between(-3, 3)
+        assert(x >= -3 and x <= 3, "{x}")
+        seen.add(x)
+        plant u = r.unit()
+        assert(u >= 0.0 and u < 1.0, "{u}")
+    }
+    assert(len(seen) == 7, "every value comes up: {seen}")
+    assert(r.int_between(4, 4) == 4)
+    plant wide = r.int_between(-2305843009213693951, 2305843009213693951)
+    assert(wide >= -2305843009213693951)
+    plant e = test.throws(() => {
+        r.int_between(2, 1)
+    })
+    assert(e is ValueError)
+    plant e2 = test.throws(() => {
+        r.int_between(-9223372036854775807, 9223372036854775807)
+    })
+    assert(e2 is ValueError, e2.message)
+}
+
+branch test_mul32_matches_big_arithmetic() {
+    assert(random.mul32(0xFFFFFFFF, 0xFFFFFFFF) == 1)
+    assert(random.mul32(0x12345678, 0x9ABCDEF0) == (0x12345678 * 0x9ABCDEF0) % 4294967296)
+}
+
+branch test_generators_stay_in_range() {
+    for v in qc.sample(qc.integers(10, 20), 200) {
+        plant n = v.int() ?? -1
+        assert(n >= 10 and n <= 20, "{n}")
+    }
+    for v in qc.sample(qc.floats(-1.0, 1.0), 200) {
+        plant x = v.float() ?? 9.0
+        assert(x >= -1.0 and x <= 1.0, "{x}")
+    }
+    for v in qc.sample(qc.text("ab", min_len: 2, max_len: 5), 200) {
+        plant s = v.str() ?? ""
+        assert(len(s) >= 2 and len(s) <= 5, "'{s}'")
+        assert(s.replace("a", "").replace("b", "") == "", "'{s}'")
+    }
+    for v in qc.sample(qc.lists(qc.booleans(), min_len: 1, max_len: 3), 200) {
+        assert(v.len() >= 1 and v.len() <= 3, "{v}")
+        assert((v.list() ?? []).all((b) => b.type_name() == "bool"))
+    }
+    for v in qc.sample(qc.small_integers(), 50, max_size: 5) {
+        plant n = v.int() ?? 99
+        assert(n >= -5 and n <= 5, "{n}")
+    }
+}
+
+branch test_sizes_grow_over_a_run() {
+    plant xs = qc.sample(qc.lists(qc.integers(0, 9)), 20, seed_value: 3)
+    assert(xs[0].len() == 0, "the first case has size 0: {xs[0]}")
+    plant longest = 0
+    for x in xs {
+        if x.len() > longest {
+            longest = x.len()
+        }
+    }
+    assert(longest > 20, "later cases are bigger: {longest}")
+}
+
+branch test_sample_is_reproducible() {
+    plant g = qc.record({"name": qc.text(), "age": qc.integers(0, 120), "tags": qc.lists(qc.text(qc.LOWERCASE, max_len: 5))})
+    plant a = json.stringify(qc.sample(g, 20, seed_value: 11))
+    plant b = json.stringify(qc.sample(g, 20, seed_value: 11))
+    plant c = json.stringify(qc.sample(g, 20, seed_value: 12))
+    assert(a == b)
+    assert(a != c)
+}
+
+branch test_tuple_one_of_any_of_constant() {
+    for v in qc.sample(qc.tuple([qc.integers(0, 1), qc.text("x", max_len: 1)]), 50) {
+        assert(v.len() == 2 and v.at(0).type_name() == "number" and v.at(1).type_name() == "string", "{v}")
+    }
+    for v in qc.sample(qc.one_of(["red", "green"]), 50) {
+        assert(v == "red" or v == "green")
+    }
+    for v in qc.sample(qc.any_of([qc.constant(1), qc.constant("one")]), 50) {
+        assert(v == 1 or v == "one")
+    }
+    for v in qc.sample(qc.text(qc.UNICODE_SAMPLE), 20) {
+        assert(v.type_name() == "string")
+    }
+}
+
+branch test_such_that() {
+    plant even = qc.such_that(qc.integers(0, 100), (v) => (v.int() ?? 1) % 2 == 0)
+    for v in qc.sample(even, 100) {
+        assert((v.int() ?? 1) % 2 == 0)
+    }
+    for c in even.shrink(64) {
+        assert((c.int() ?? 1) % 2 == 0, "shrinks stay even: {c}")
+    }
+    plant never = qc.such_that(qc.integers(0, 9), (v) => bad)
+    plant e = test.throws(() => {
+        qc.sample(never, 1)
+    })
+    assert(e is ValueError and e.message.contains("no value was kept"), e.message)
+}
+
+branch test_bad_generator_arguments() {
+    for f in [
+        () => {
+            qc.integers(5, 1)
+        },
+        () => {
+            qc.floats(1.0, 0.0)
+        },
+        () => {
+            qc.text("")
+        },
+        () => {
+            qc.text(max_len: -1)
+        },
+        () => {
+            qc.lists(qc.booleans(), min_len: 3, max_len: 2)
+        },
+        () => {
+            qc.one_of([])
+        },
+        () => {
+            qc.any_of([])
+        },
+    ] {
+        assert(test.throws(f) is ValueError)
+    }
+}
+
+branch test_int_shrinks_toward_zero_or_nearest_bound() {
+    plant cands = qc.integers().shrink(100)
+    assert(cands[0] == 0, "{cands}")
+    assert(cands.contains(99), "{cands}")
+    assert(len(qc.integers().shrink(0)) == 0, "0 is simplest")
+    assert(qc.integers(5, 50).shrink(20)[0] == 5)
+    assert(qc.integers(-50, -5).shrink(-20)[0] == -5)
+    assert(qc.integers().shrink(-7).contains(-6))
+}
+
+branch test_passing_property() {
+    plant out = qc.run(qc.lists(qc.integers()), (v) => len(qc.ints_of(v)) == v.len(), "length", config())
+    assert(out.passed)
+    assert(out.runs == 100)
+    assert(out.report().contains("passed 100 runs (seed 7)"), out.report())
+    qc.for_all_int((n) => n + 0 == n, config: config())
+    qc.for_all_float((x) => x * 1.0 == x, config: config())
+    qc.for_all_str((s) => len(s) <= s.byte_len(), config: config())
+    qc.for_all_ints((xs) => len(xs.sorted()) == len(xs), config: config())
+    qc.for_all_strs((xs) => xs.join("").byte_len() >= 0, config: config())
+}
+
+branch test_int_counterexample_is_shrunk_to_the_boundary() {
+    plant out = qc.run(qc.integers(), (v) => (v.int() ?? 0) < 37, "below 37", config())
+    assert(not out.passed)
+    assert(out.counterexample == 37, "shrunk to 37: {out.report()}")
+    assert(out.reason == "the property returned bad", out.reason)
+}
+
+branch test_list_counterexample_is_minimal() {
+    # "no list holds an item over 9" fails; the smallest counterexample is [10]
+    plant out = qc.run(qc.lists(qc.integers(0, 1000)), (v) => qc.ints_of(v).all((n) => n <= 9), "small items", config())
+    assert(not out.passed)
+    assert(json.stringify(out.counterexample) == "[10]", out.report())
+    assert(out.shrinks > 0)
+}
+
+branch test_string_counterexample_is_minimal() {
+    plant out = qc.run(qc.text(), (v) => not (v.str() ?? "").contains("!"), "no bang", config())
+    assert(not out.passed, out.report())
+    assert(out.counterexample == "!", out.report())
+}
+
+branch test_thrown_errors_fail_and_are_reported() {
+    plant out = qc.run(qc.integers(0, 100), (v) => {
+        assert((v.int() ?? 0) < 50, "too big")
+        return good
+    }, "under 50", config())
+    assert(not out.passed)
+    assert(out.counterexample == 50)
+    assert(out.reason.contains("it threw AssertError: assertion failed: too big"), out.reason)
+}
+
+branch test_check_throws_report_with_seed() {
+    plant msg = failure(() => {
+        qc.for_all_ints((xs) => xs.sorted() == xs, name: "already sorted", config: config(seed_value: 1234))
+    })
+    assert(msg.contains("property \"already sorted\" failed after"), msg)
+    assert(msg.contains("(seed 1234)"), msg)
+    assert(msg.contains("QUICKCHECK_SEED=1234"), msg)
+    assert(msg.contains("counterexample: [1,0]") or msg.contains("counterexample: [0,-1]"), msg)
+}
+
+branch test_same_seed_same_failure() {
+    plant prop = (v: Json) => (v.int() ?? 0) % 7 != 3
+    plant a = qc.run(qc.integers(0, 1000000), prop, "p", config(seed_value: 42))
+    plant b = qc.run(qc.integers(0, 1000000), prop, "p", config(seed_value: 42))
+    assert(a.runs == b.runs and a.original == b.original and a.counterexample == b.counterexample)
+}
+
+branch test_record_shrinks_fields() {
+    plant g = qc.record({"name": qc.text(qc.LOWERCASE), "age": qc.integers(0, 120)})
+    plant out = qc.run(g, (v) => (v.get("age").int() ?? 0) < 18 or len(v.get("name").str() ?? "") < 1, "adults have names", config())
+    assert(not out.passed)
+    assert(json.stringify(out.counterexample) == "\{\"name\":\"a\",\"age\":18\}", out.report())
+}
+
+branch test_floats_shrink() {
+    plant out = qc.run(qc.floats(0.0, 1000.0), (v) => (v.float() ?? 0.0) < 10.5, "small", config())
+    assert(not out.passed)
+    plant x = out.counterexample.float() ?? 0.0
+    assert(x >= 10.5 and x < 12.0, out.report())
+}
+
+branch test_any_integer_covers_extremes() {
+    plant values = qc.sample(qc.any_integer(), 300)
+    assert(values.contains(0))
+    assert(values.any((v) => (v.int() ?? 0) > 1000000000), "some big ones")
+    assert(values.any((v) => (v.int() ?? 0) < -1000000000), "some negative big ones")
+}
+
+branch test_zero_runs_pass() {
+    plant out = qc.run(qc.integers(), (v) => bad, "never", qc.Config(0, 1))
+    assert(out.passed and out.runs == 0)
+}
+
+branch test_from_fn_and_custom_gen() {
+    plant dice = qc.from_fn("dice", (r, size) => {
+        return r.int_between(1, 6)
+    })
+    for v in qc.sample(dice, 50) {
+        plant n = v.int() ?? 0
+        assert(n >= 1 and n <= 6)
+    }
+    assert(len(dice.shrink(4)) == 0)
+    assert(str(dice) == "dice")
+}
+
+branch test_alphabets() {
+    assert(qc.alphabet("lowercase") == qc.LOWERCASE)
+    assert(qc.alphabet("digits") == "0123456789")
+    assert(qc.alphabet("printable").contains("~"))
+    assert(qc.alphabet("unicode").contains("🍑"))
+    assert(test.throws(() => {
+        qc.alphabet("klingon")
+    }) is ValueError)
+}
+
+branch test_default_seed_and_runs() {
+    seed_env_test()
+}
+
+branch seed_env_test() {
+    if qc.os_env_set(qc.SEED_VARIABLE) {
+        return
+    }
+    plant a = qc.default_seed()
+    plant b = qc.default_seed()
+    assert(a >= 0 and b >= 0)
+    assert(a != b, "fresh seeds differ")
+    if not qc.os_env_set(qc.RUNS_VARIABLE) {
+        assert(qc.default_runs(100) == 100)
+    }
+}

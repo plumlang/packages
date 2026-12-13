@@ -1,0 +1,9 @@
+## An example: `plum run .` checks two properties of sorting, then shows
+## the report of a property that is wrong.
+seed ./quickcheck as qc
+
+qc.for_all_ints((xs) => xs.sorted().sorted() == xs.sorted(), name: "sorting twice changes nothing")
+qc.for_all_ints((xs) => len(xs.sorted()) == len(xs), name: "sorting keeps every item")
+
+plant out = qc.run(qc.lists(qc.integers()), (v) => qc.ints_of(v).sorted() == qc.ints_of(v), "every list is sorted")
+drop(out.report())

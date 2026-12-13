@@ -1,0 +1,78 @@
+## A small seeded random number generator (xorshift on 32 bits), so a
+## property's cases can be made again from its seed. Every step stays well
+## inside an int, since Plumlang's integer overflow is an error.
+
+root _MASK = 0xFFFFFFFF
+
+## a * b modulo 2^32, for a and b below 2^32, without overflowing.
+branch mul32(a: int, b: int) -> int {
+    plant a_hi = a >> 16
+    plant a_lo = a & 0xFFFF
+    plant b_hi = b >> 16
+    plant b_lo = b & 0xFFFF
+    plant cross = (a_hi * b_lo + a_lo * b_hi) & 0xFFFF
+    return ((cross << 16) + a_lo * b_lo) & _MASK
+}
+
+## Mix a seed into a non-zero 32-bit state (a murmur3 finalizer).
+branch mix(value: int) -> int {
+    plant x = (value ^ (value >> 32)) & _MASK
+    x = x ^ (x >> 16)
+    x = mul32(x, 0x85EBCA6B)
+    x = x ^ (x >> 13)
+    x = mul32(x, 0xC2B2AE35)
+    x = x ^ (x >> 16)
+    if x == 0 {
+        x = 0x9E3779B9
+    }
+    return x
+}
+
+## A stream of random numbers, the same for the same seed.
+tree Random {
+    ## The current state: never 0.
+    state: int
+
+    ## The next number from 0 to 2^32 - 1.
+    branch next_u32() -> int {
+        plant x = self.state
+        x = x ^ ((x << 13) & _MASK)
+        x = x ^ (x >> 17)
+        x = x ^ ((x << 5) & _MASK)
+        self.state = x
+        return x
+    }
+
+    ## A random int from `low` to `high`, both included; a `ValueError`
+    ## if `high < low` or the range is wider than 2^62.
+    branch int_between(low: int, high: int) -> int {
+        if high < low {
+            throw ValueError("int_between({low}, {high}): high is below low")
+        }
+        plant span = try (high - low)
+        if plant s = span {
+            if s < 0x40000000_00000000 {
+                plant r = if s < 0xFFFFFFFF {
+                    self.next_u32()
+                } else {
+                    ((self.next_u32() & 0x3FFFFFFF) << 32) | self.next_u32()
+                }
+                return low + r % (s + 1)
+            }
+        }
+        throw ValueError("int_between({low}, {high}): the range is too wide")
+    }
+
+    ## A random float from 0 up to (not including) 1.
+    branch unit() -> float {
+        plant hi = self.next_u32() >> 6  # 26 bits
+        plant lo = self.next_u32() >> 5  # 27 bits
+        return (hi * 134217728 + lo) / 9007199254740992.0
+    }
+
+    ## good or bad, each half the time.
+    branch coin() -> bool => (self.next_u32() & 1) == 1
+}
+
+## A generator started from the seed `value` (any int).
+branch seeded(value: int) -> Random => Random(mix(value))

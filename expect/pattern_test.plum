@@ -1,0 +1,99 @@
+seed test
+seed ./pattern
+
+branch yes(p: str, text: str) {
+    assert(pattern.matches(p, text), "/{p}/ should match '{text}'")
+}
+
+branch no(p: str, text: str) {
+    assert(not pattern.matches(p, text), "/{p}/ should not match '{text}'")
+}
+
+branch test_literals_and_dot() {
+    yes("abc", "xxabcxx")
+    no("abd", "abc")
+    yes("a.c", "abc")
+    no("a.c", "a\nc")
+    yes("", "anything")
+    yes("a\\.c", "a.c")
+    no("a\\.c", "abc")
+}
+
+branch test_anchors() {
+    yes("^abc$", "abc")
+    no("^abc$", "abcd")
+    no("^bc", "abc")
+    yes("bc$", "abc")
+    yes("^$", "")
+}
+
+branch test_quantifiers() {
+    yes("^ab*c$", "ac")
+    yes("^ab*c$", "abbbc")
+    no("^ab+c$", "ac")
+    yes("^ab?c$", "abc")
+    no("^ab?c$", "abbc")
+    yes("^a\{3\}$", "aaa")
+    no("^a\{3\}$", "aa")
+    yes("^a\{2,\}$", "aaaaa")
+    yes("^a\{1,2\}b$", "aab")
+    no("^a\{1,2\}b$", "aaab")
+    yes("^x\{y$", "x\{y")
+}
+
+branch test_lazy_quantifiers_still_match() {
+    yes("^a.*?b$", "axxbxb")
+    yes("<.+?>", "<p>")
+}
+
+branch test_classes() {
+    yes("^[a-c]+$", "abcabc")
+    no("^[a-c]+$", "abcd")
+    yes("^[^0-9]+$", "plum")
+    no("^[^0-9]+$", "plum2")
+    yes("^[\\d.]+$", "3.14")
+    yes("^[-a]+$", "-a-")
+    yes("^[a-]+$", "-a-")
+    yes("^[\\]]$", "]")
+    yes("^[é-ë]$", "ê")
+}
+
+branch test_escapes() {
+    yes("^\\d+$", "2026")
+    no("^\\d+$", "20x6")
+    yes("^\\w+$", "snake_case9")
+    yes("^\\s+$", " \t\n")
+    yes("^\\D\\W\\S$", "a-b")
+    yes("\\bcat\\b", "a cat sat")
+    no("\\bcat\\b", "concatenate")
+    yes("\\Bcat\\B", "concatenate")
+    yes("^a\\tb$", "a\tb")
+}
+
+branch test_groups_and_alternation() {
+    yes("^(foo|bar)+$", "foobarfoo")
+    no("^(foo|bar)+$", "foobaz")
+    yes("^(?:ab)\{2\}$", "abab")
+    yes("^cat|dog$", "hotdog")
+    yes("^(a|ab)(c|bcd)$", "abcd")
+    yes("^(a*)*b$", "aaab")
+    no("^(a*)*b$", "aaaa")
+}
+
+branch test_bad_patterns_are_value_errors() {
+    for p in ["(", "a)", "*a", "a**", "[a", "a\{2,1\}", "\\", "(?=a)", "[z-a]", "^*", "[\\W]"] {
+        plant e = test.throws(() => {
+            pattern.compile(p)
+        })
+        assert(e is ValueError, "/{p}/ gave {type_of(e)}")
+        assert(e.message.contains("bad pattern"), e.message)
+    }
+}
+
+branch test_full_and_to_str() {
+    plant p = pattern.compile("a+")
+    assert(p.full("aaa"))
+    assert(not p.full("aab"))
+    assert(p.search("baab"))
+    assert(str(p) == "/a+/", str(p))
+}

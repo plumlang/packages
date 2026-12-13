@@ -1,0 +1,13 @@
+## An example: `plum run .` shows what failure messages look like.
+seed ./expect
+
+expect.that([1, 2, 3]).to_contain(2).to_have_length(3)
+expect.that(0.1 + 0.2).to_be_close_to(0.3)
+expect.that("ada@example.com").to_match("^[\\w.]+@[\\w.]+$")
+
+plant user: Json = {"name": "Ada", "langs": ["plum", "c"]}
+try {
+    expect.that(user, "user").to_equal({"name": "Ada", "langs": ["plum", "rust"]})
+} catch e {
+    drop(e.message)
+}

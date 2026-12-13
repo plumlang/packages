@@ -1,0 +1,145 @@
+## snapshot: snapshot testing for `plum test`. The first run writes what
+## a test produced to `__snapshots__/NAME.snap`; later runs compare with
+## it and fail with a line diff when it changed.
+##
+##     seed snapshot
+##
+##     branch test_report() {
+##         snapshot.check("report", render_report(sample()))
+##     }
+##
+## Commit the `.snap` files. When a change is intended, run
+## `UPDATE_SNAPSHOTS=1 plum test` to rewrite them. With `CI` set, a
+## missing snapshot fails instead of being written.
+
+seed fs
+seed os
+seed json
+seed path
+seed ./linediff
+
+## The folder snapshots go in by default, relative to the working
+## directory (where `plum test` runs).
+root DEFAULT_DIR = "__snapshots__"
+
+## Is the environment variable `name` set to something other than "",
+## "0", "false" or "no"?
+branch env_flag(name: str) -> bool {
+    plant value = (os.env(name) ?? "").trim().lower()
+    return value != "" and value != "0" and value != "false" and value != "no"
+}
+
+## Is the name usable as a snapshot's file name? Letters, digits, `-`,
+## `_` and `.`, not starting with `.`, at most 100 characters.
+branch is_valid_name(name: str) -> bool {
+    if name == "" or len(name) > 100 or name.starts_with(".") {
+        return bad
+    }
+    for c in name.chars() {
+        if not (c.is_alpha() or c.is_digit() or c == "-" or c == "_" or c == ".") {
+            return bad
+        }
+    }
+    return good
+}
+
+## A folder of snapshots and how to treat them. `snapshot.check` and
+## friends use one with the defaults; make your own for another folder,
+## or to set `update` and `ci` in code.
+tree Snapshots {
+    ## Where the `.snap` files are.
+    dir: str = DEFAULT_DIR
+    ## Rewrite snapshots that differ instead of failing (default: the
+    ## `UPDATE_SNAPSHOTS` environment variable is set).
+    update: bool = env_flag("UPDATE_SNAPSHOTS")
+    ## Fail on a missing snapshot instead of writing it (default: the `CI`
+    ## environment variable is set).
+    ci: bool = env_flag("CI")
+
+    ## The file of the snapshot `name`; a `ValueError` if the name isn't
+    ## valid (see `is_valid_name`).
+    branch path_of(name: str) -> str {
+        if not is_valid_name(name) {
+            throw ValueError("bad snapshot name {json.stringify(name)}: use letters, digits, '-', '_' and '.'")
+        }
+        return path.join([self.dir, name + ".snap"])
+    }
+
+    ## The stored text of the snapshot `name`, or none if there is none.
+    branch read(name: str) -> str? {
+        plant file = self.path_of(name)
+        if not fs.exists(file) {
+            return none
+        }
+        return fs.read(file).replace("\r\n", "\n")
+    }
+
+    ## Store `text` as the snapshot `name`, making the folder if needed.
+    branch write(name: str, text: str) {
+        plant file = self.path_of(name)
+        make_dirs(self.dir)
+        fs.write(file, text)
+    }
+
+    ## Check `actual` against the snapshot `name`. Missing: write it (or,
+    ## with `ci`, fail). Different: fail with a line diff (or, with
+    ## `update`, rewrite it). Gives what happened: "new", "same" or
+    ## "updated".
+    branch check(name: str, actual: str) -> str {
+        plant text = actual.replace("\r\n", "\n")
+        plant stored = self.read(name)
+        if plant expected = stored {
+            if expected == text {
+                return "same"
+            }
+            if self.update {
+                self.write(name, text)
+                return "updated"
+            }
+            plant lines = [
+                "snapshot \"{name}\" doesn't match {self.path_of(name)}",
+                "diff (- snapshot, + actual):",
+            ]
+            lines = lines + linediff.line_diff(expected, text)
+            lines.push("if the change is intended, run again with UPDATE_SNAPSHOTS=1 to update the snapshot")
+            throw AssertError(lines.join("\n"))
+        }
+        if self.ci and not self.update {
+            throw AssertError("snapshot \"{name}\" is missing ({self.path_of(name)}), and CI is set, so it isn't written; run the tests locally and commit the snapshot")
+        }
+        self.write(name, text)
+        return "new"
+    }
+
+    ## `check` on `value` as indented JSON (two spaces).
+    branch check_json(name: str, value: Json) -> str {
+        return self.check(name, json.stringify(value, indent: 2) + "\n")
+    }
+
+    ## `check` on the lines of `items`, one per line.
+    branch check_lines(name: str, items: list[str]) -> str {
+        return self.check(name, items.join("\n") + "\n")
+    }
+}
+
+## Make `dir` and any folders above it that are missing.
+branch make_dirs(dir: str) {
+    if dir == "" or fs.exists(dir) {
+        return
+    }
+    plant parent = path.parent(dir)
+    if parent != "" and parent != dir {
+        make_dirs(parent)
+    }
+    fs.make_dir(dir)
+}
+
+## Check `actual` against `__snapshots__/NAME.snap` (see
+## `Snapshots.check`).
+branch check(name: str, actual: str) -> str => Snapshots().check(name, actual)
+
+## Check `value`, as indented JSON, against `__snapshots__/NAME.snap`.
+branch check_json(name: str, value: Json) -> str => Snapshots().check_json(name, value)
+
+## Check `items`, one per line, against `__snapshots__/NAME.snap`.
+branch check_lines(name: str, items: list[str]) -> str => Snapshots().check_lines(name, items)

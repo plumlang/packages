@@ -1,0 +1,701 @@
+## quickcheck: property-based testing for `plum test`. Say what must hold
+## for every input; quickcheck tries many random inputs, and when one
+## fails it shrinks it to a small counterexample and reports the seed
+## that makes it again.
+##
+##     seed quickcheck as qc
+##
+##     branch test_reverse_twice() {
+##         qc.for_all_ints((xs) => xs.reversed_twice() == xs)
+##     }
+##
+## Generators make `Json` values (ints, floats, strings, bools, lists and
+## maps of them), so they combine freely: `qc.lists(qc.integers(0, 9))`.
+## The `for_all_*` functions hand typed values to the property.
+
+seed json
+seed os
+seed uuid
+seed ./random
+
+## The random numbers generators draw from (see `random.Random`).
+## Re-exported so custom generators can name the type.
+branch rng(value: int) -> random.Random => random.seeded(value)
+
+## A generator of values: `make` draws one from the random numbers at a
+## size (which grows over a run, from 0 to `max_size`), and `shrink`
+## gives smaller values to try in place of a failing one, simplest first.
+tree Gen {
+    ## Named in failure messages.
+    name: str
+    ## Makes a value: `(random numbers, size) -> value`.
+    make: (random.Random, int) -> Json
+    ## Smaller candidates for a value, simplest first; `[]` if none.
+    shrink: (Json) -> list[Json]
+
+    branch to_str() -> str => self.name
+}
+
+## A generator from a function, without shrinking.
+branch from_fn(name: str, make: (random.Random, int) -> Json) -> Gen {
+    return Gen(name, make, (v) => [])
+}
+
+# ------------------------------------------------------------------
+# Shrinking numbers
+# ------------------------------------------------------------------
+
+## Ints between `target` and `x`, nearest `target` first: `target`, then
+## halfway, and so on down to `x` moved by one.
+branch shrink_int_toward(x: int, target: int) -> list[Json] {
+    plant out: list[Json] = []
+    if x == target {
+        return out
+    }
+    out.push(target)
+    plant gap = x - target  # x and target are both in range, so this fits only when small enough
+    plant step = gap // 2
+    while step != 0 {
+        plant candidate = x - step
+        if candidate != target {
+            out.push(candidate)
+        }
+        step = step // 2
+        if step == -1 and gap < 0 {
+            break
+        }
+    }
+    plant last = if gap > 0 { x - 1 } else { x + 1 }
+    if not out.contains(last) and last != x {
+        out.push(last)
+    }
+    return out
+}
+
+## The int nearest 0 from `low` to `high`.
+branch nearest_zero(low: int, high: int) -> int {
+    if low > 0 {
+        return low
+    }
+    if high < 0 {
+        return high
+    }
+    return 0
+}
+
+# ------------------------------------------------------------------
+# Generators
+# ------------------------------------------------------------------
+
+## Ints from `low` to `high`, both included; shrinks toward the one
+## nearest 0. A `ValueError` if `high < low`.
+branch integers(low: int = -1000, high: int = 1000) -> Gen {
+    if high < low {
+        throw ValueError("integers({low}, {high}): high is below low")
+    }
+    plant target = nearest_zero(low, high)
+    return Gen(
+        "integers({low}, {high})",
+        (r, size) => {
+            return r.int_between(low, high)
+        },
+        (v) => shrink_int_toward(v.int() ?? target, target),
+    )
+}
+
+## Ints that grow with the size: from `-size` to `size`.
+branch small_integers() -> Gen {
+    return Gen(
+        "small_integers()",
+        (r, size) => {
+            return r.int_between(-size, size)
+        },
+        (v) => shrink_int_toward(v.int() ?? 0, 0),
+    )
+}
+
+## Ints over a quarter of the int range (about ±2.3e18), with small ones,
+## 0 and the extremes of that range more often than chance.
+branch any_integer() -> Gen {
+    root LIMIT = 2305843009213693951
+    return Gen(
+        "any_integer()",
+        (r, size) => {
+            plant pick = r.int_between(0, 9)
+            if pick == 0 {
+                return [0, 1, -1, LIMIT, -LIMIT][r.int_between(0, 4)]
+            }
+            if pick < 5 {
+                return r.int_between(-size, size)
+            }
+            return r.int_between(-LIMIT, LIMIT)
+        },
+        (v) => shrink_int_toward(v.int() ?? 0, 0),
+    )
+}
+
+## Floats from `low` up to `high`; shrinks toward the one nearest 0,
+## then toward whole numbers.
+branch floats(low: float = -1000.0, high: float = 1000.0) -> Gen {
+    if not (high >= low) {
+        throw ValueError("floats({low}, {high}): high is below low")
+    }
+    plant target = if low > 0.0 { low } else if high < 0.0 { high } else { 0.0 }
+    return Gen(
+        "floats({low}, {high})",
+        (r, size) => {
+            return low + r.unit() * (high - low)
+        },
+        (v) => shrink_float(v.float() ?? target, target, low, high),
+    )
+}
+
+## Simpler floats than `x`, all from `low` to `high`: `target`, whole
+## numbers toward it, then `x` moved toward it by halves.
+branch shrink_float(x: float, target: float, low: float, high: float) -> list[Json] {
+    plant out: list[Json] = []
+    if x == target or x != x {
+        return out
+    }
+    plant candidates: list[float] = [target]
+    if x > -1.0e15 and x < 1.0e15 {
+        plant whole = int(x)
+        if float(whole) != x {
+            candidates.push(float(whole))
+        }
+        for c in shrink_int_toward(whole, int(target)) {
+            candidates.push(float(c.int() ?? 0))
+        }
+    }
+    plant gap = x - target
+    for k in 1..12 {
+        gap = gap / 2.0
+        candidates.push(x - gap)
+    }
+    for c in candidates {
+        plant closer = math_abs(c - target) < math_abs(x - target)
+        if c != x and closer and c >= low and c <= high and not out.contains(c) {
+            out.push(c)
+        }
+    }
+    return out
+}
+
+branch math_abs(x: float) -> float => if x < 0.0 { -x } else { x }
+
+## good or bad; shrinks to bad.
+branch booleans() -> Gen {
+    return Gen(
+        "booleans()",
+        (r, size) => {
+            return r.coin()
+        },
+        (v) => if v.bool() == good { [bad] } else { [] },
+    )
+}
+
+## The letters, digits and punctuation of ASCII, and the space.
+root PRINTABLE = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\{|\}~"
+
+## Lowercase ASCII letters.
+root LOWERCASE = "abcdefghijklmnopqrstuvwxyz"
+
+## Some characters beyond ASCII, for testing text handling.
+root UNICODE_SAMPLE = "aZ09 éüßñçøΩλжкא中文日本語한🙂🍑\t\n"
+
+## An alphabet by name: "printable" (`PRINTABLE`), "lowercase"
+## (`LOWERCASE`), "digits" or "unicode" (`UNICODE_SAMPLE`); a `ValueError`
+## for any other.
+branch alphabet(name: str) -> str {
+    return match name {
+        "printable" => PRINTABLE
+        "lowercase" => LOWERCASE
+        "digits" => "0123456789"
+        "unicode" => UNICODE_SAMPLE
+        else => _unknown_alphabet(name)
+    }
+}
+
+branch _unknown_alphabet(name: str) -> str {
+    throw ValueError("no alphabet named \"{name}\": use printable, lowercase, digits or unicode")
+}
+
+## Strings of up to `max_len` characters (and at most the size) from
+## `alphabet`; shrinks by removing characters, then by making them the
+## alphabet's first. A `ValueError` for an empty alphabet.
+branch text(alphabet: str = PRINTABLE, min_len: int = 0, max_len: int = 100) -> Gen {
+    plant chars = alphabet.chars()
+    if len(chars) == 0 {
+        throw ValueError("text(): the alphabet is empty")
+    }
+    if min_len < 0 or max_len < min_len {
+        throw ValueError("text(): bad lengths {min_len} to {max_len}")
+    }
+    plant first = chars[0]
+    return Gen(
+        "text()",
+        (r, size) => {
+            plant top = if size < max_len { size } else { max_len }
+            if top < min_len {
+                top = min_len
+            }
+            plant n = r.int_between(min_len, top)
+            plant out: list[str] = []
+            for i in 0..n {
+                out.push(chars[r.int_between(0, len(chars) - 1)])
+            }
+            return out.join("")
+        },
+        (v) => shrink_str(v.str() ?? "", first, min_len),
+    )
+}
+
+## Shorter and simpler strings than `s`, keeping at least `min_len`
+## characters.
+branch shrink_str(s: str, simplest: str, min_len: int) -> list[Json] {
+    plant out: list[Json] = []
+    plant cs = s.chars()
+    for candidate in shrink_lengths(len(cs), min_len) {
+        plant pieces: list[str] = []
+        for i in candidate {
+            pieces.push(cs[i])
+        }
+        out.push(pieces.join(""))
+    }
+    for i in 0..len(cs) {
+        if cs[i] != simplest {
+            plant copy = cs
+            copy[i] = simplest
+            out.push(copy.join(""))
+        }
+    }
+    return out
+}
+
+## For a sequence of `n` items, the index lists of shorter ones to try:
+## empty (or the first `min_len`), then halves and quarters removed, then
+## each single item removed.
+branch shrink_lengths(n: int, min_len: int) -> list[list[int]] {
+    plant out: list[list[int]] = []
+    if n <= min_len {
+        return out
+    }
+    plant prefix: list[int] = []
+    for i in 0..min_len {
+        prefix.push(i)
+    }
+    out.push(prefix)
+    plant chunk = n // 2
+    while chunk >= 1 {
+        plant start = 0
+        while start < n {
+            if n - chunk >= min_len and not (start == 0 and chunk == n) {
+                plant keep: list[int] = []
+                for i in 0..n {
+                    if i < start or i >= start + chunk {
+                        keep.push(i)
+                    }
+                }
+                if len(keep) > min_len or chunk == 1 {
+                    out.push(keep)
+                }
+            }
+            start += chunk
+        }
+        chunk = chunk // 2
+    }
+    return out
+}
+
+## Lists of up to `max_len` items (and at most the size) from `item`;
+## shrinks by removing items, then by shrinking each.
+branch lists(item: Gen, min_len: int = 0, max_len: int = 100) -> Gen {
+    if min_len < 0 or max_len < min_len {
+        throw ValueError("lists(): bad lengths {min_len} to {max_len}")
+    }
+    return Gen(
+        "lists({item.name})",
+        (r, size) => {
+            plant top = if size < max_len { size } else { max_len }
+            if top < min_len {
+                top = min_len
+            }
+            plant n = r.int_between(min_len, top)
+            plant out: list[Json] = []
+            for i in 0..n {
+                out.push(item.make(r, size))
+            }
+            return out
+        },
+        (v) => shrink_list(v.list() ?? [], item, min_len),
+    )
+}
+
+## Smaller lists than `xs`: fewer items, then each item shrunk.
+branch shrink_list(xs: list[Json], item: Gen, min_len: int) -> list[Json] {
+    plant out: list[Json] = []
+    for candidate in shrink_lengths(len(xs), min_len) {
+        plant kept: list[Json] = []
+        for i in candidate {
+            kept.push(xs[i])
+        }
+        out.push(kept)
+    }
+    for i in 0..len(xs) {
+        for smaller in item.shrink(xs[i]) {
+            plant copy = xs
+            copy[i] = smaller
+            out.push(copy)
+        }
+    }
+    return out
+}
+
+## A list with one value from each generator, in order (a fixed-size
+## tuple); shrinks each position.
+branch tuple(items: list[Gen]) -> Gen {
+    plant names: list[str] = []
+    for g in items {
+        names.push(g.name)
+    }
+    return Gen(
+        "tuple({names.join(", ")})",
+        (r, size) => {
+            plant out: list[Json] = []
+            for g in items {
+                out.push(g.make(r, size))
+            }
+            return out
+        },
+        (v) => {
+            plant xs = v.list() ?? []
+            plant out: list[Json] = []
+            for i in 0..len(xs) {
+                if i < len(items) {
+                    for smaller in items[i].shrink(xs[i]) {
+                        plant copy = xs
+                        copy[i] = smaller
+                        out.push(copy)
+                    }
+                }
+            }
+            return out
+        },
+    )
+}
+
+## A map with a value from each field's generator: `record({"name":
+## qc.text(), "age": qc.integers(0, 120)})`; shrinks each field.
+branch record(fields: map[str, Gen]) -> Gen {
+    return Gen(
+        "record({fields.keys().join(", ")})",
+        (r, size) => {
+            plant out: map[str, Json] = {:}
+            for key, g in fields {
+                out[key] = g.make(r, size)
+            }
+            return out
+        },
+        (v) => {
+            plant m = v.map() ?? {:}
+            plant out: list[Json] = []
+            for key, g in fields {
+                if plant value = m.get(key) {
+                    for smaller in g.shrink(value) {
+                        plant copy = m
+                        copy[key] = smaller
+                        out.push(copy)
+                    }
+                }
+            }
+            return out
+        },
+    )
+}
+
+## One of `values`, chosen at random; shrinks toward the first. A
+## `ValueError` if there are none.
+branch one_of(values: list[Json]) -> Gen {
+    if len(values) == 0 {
+        throw ValueError("one_of(): no values to choose from")
+    }
+    return Gen(
+        "one_of({len(values)} values)",
+        (r, size) => values[r.int_between(0, len(values) - 1)],
+        (v) => {
+            plant out: list[Json] = []
+            for c in values {
+                if c == v {
+                    break
+                }
+                out.push(c)
+            }
+            return out
+        },
+    )
+}
+
+## A value from one of the generators, chosen at random; shrinks with
+## each of them that accepts the value's type.
+branch any_of(gens: list[Gen]) -> Gen {
+    if len(gens) == 0 {
+        throw ValueError("any_of(): no generators to choose from")
+    }
+    return Gen(
+        "any_of({len(gens)} generators)",
+        (r, size) => gens[r.int_between(0, len(gens) - 1)].make(r, size),
+        (v) => {
+            plant out: list[Json] = []
+            for g in gens {
+                plant got = try g.shrink(v)
+                for c in got ?? [] {
+                    if c.type_name() == v.type_name() {
+                        out.push(c)
+                    }
+                }
+            }
+            return out
+        },
+    )
+}
+
+## Always `value`.
+branch constant(value: Json) -> Gen {
+    return Gen("constant", (r, size) => value, (v) => [])
+}
+
+## Values of `gen` for which `keep` is good (tried up to 100 times for
+## each; then a `ValueError`). Shrinks only to values that are kept.
+branch such_that(gen: Gen, keep: (Json) -> bool) -> Gen {
+    return Gen(
+        "such_that({gen.name})",
+        (r, size) => {
+            for attempt in 0..100 {
+                plant v = gen.make(r, size + attempt)
+                if keep(v) {
+                    return v
+                }
+            }
+            throw ValueError("such_that({gen.name}): no value was kept in 100 tries; generate the values directly instead")
+        },
+        (v) => gen.shrink(v).filter((c) => keep(c)),
+    )
+}
+
+# ------------------------------------------------------------------
+# Running properties
+# ------------------------------------------------------------------
+
+## The environment variable that sets the seed, to make a failure again.
+root SEED_VARIABLE = "QUICKCHECK_SEED"
+
+## The environment variable that sets the number of runs.
+root RUNS_VARIABLE = "QUICKCHECK_RUNS"
+
+## Is the environment variable `name` set (to anything but "")?
+branch os_env_set(name: str) -> bool => (os.env(name) ?? "") != ""
+
+## A seed: `QUICKCHECK_SEED` if it is set, else a fresh random one.
+branch default_seed() -> int {
+    if os_env_set(SEED_VARIABLE) {
+        plant text = os.env(SEED_VARIABLE) ?? ""
+        if plant n = try int(text.trim()) {
+            return n
+        }
+        throw ValueError("{SEED_VARIABLE}={text} is not an int")
+    }
+    plant digits = uuid.v4().replace("-", "")[0..8]
+    plant n = 0
+    for c in digits.chars() {
+        n = n * 16 + ("0123456789abcdef".find(c) ?? 0)
+    }
+    return n
+}
+
+## The number of runs: `QUICKCHECK_RUNS` if it is set, else `runs`.
+branch default_runs(runs: int) -> int {
+    if os_env_set(RUNS_VARIABLE) {
+        plant text = os.env(RUNS_VARIABLE) ?? ""
+        if plant n = try int(text.trim()) {
+            return n
+        }
+        throw ValueError("{RUNS_VARIABLE}={text} is not an int")
+    }
+    return runs
+}
+
+## What a run of a property found.
+tree Outcome {
+    ## Did every case pass?
+    passed: bool
+    ## The property's name.
+    name: str
+    ## The seed the cases came from.
+    seed_value: int
+    ## How many cases ran (the last one failed, if any did).
+    runs: int
+    ## The smallest failing value found, if a case failed.
+    counterexample: Json = none
+    ## The failing value as first generated.
+    original: Json = none
+    ## How many shrinking steps made `original` into `counterexample`.
+    shrinks: int = 0
+    ## Why the counterexample fails: "returned bad", or the error it threw.
+    reason: str = ""
+
+    ## A report of a failure, for a test's message.
+    branch report() -> str {
+        if self.passed {
+            return "property \"{self.name}\" passed {self.runs} runs (seed {self.seed_value})"
+        }
+        plant lines = [
+            "property \"{self.name}\" failed after {self.runs} runs (seed {self.seed_value})",
+            "  counterexample: {show(self.counterexample)}",
+        ]
+        if self.shrinks > 0 {
+            lines.push("  shrunk from:    {show(self.original)} in {self.shrinks} steps")
+        }
+        lines.push("  reason: {self.reason}")
+        lines.push("  run it again with {SEED_VARIABLE}={self.seed_value}")
+        return lines.join("\n")
+    }
+
+    branch to_str() -> str => self.report()
+}
+
+## A value as JSON text, or as plum prints it when JSON can't hold it.
+branch show(value: Json) -> str {
+    plant text = try json.stringify(value)
+    return text ?? str(value)
+}
+
+## The settings of a run: `qc.Config(runs: 500)`, `qc.Config(seed_value:
+## 42)`. Leaving `runs` or `seed_value` out reads the environment.
+tree Config {
+    ## How many cases to try (default: `QUICKCHECK_RUNS`, else 100).
+    runs: int? = none
+    ## The seed (default: `QUICKCHECK_SEED`, else random).
+    seed_value: int? = none
+    ## The largest size generators are asked for (default 100).
+    max_size: int = 100
+    ## At most this many candidates are tried while shrinking.
+    max_shrink_tries: int = 2000
+}
+
+## Why `prop` fails on `value`, or none if it holds.
+branch failure_of(prop: (Json) -> bool, value: Json) -> str? {
+    try {
+        if prop(value) {
+            return none
+        }
+        return "the property returned bad"
+    } catch e {
+        return "it threw {type_of(e)}: {e.message}"
+    }
+}
+
+## Run `prop` on values from `gen` and give what happened, without
+## throwing (see `check`).
+branch run(gen: Gen, prop: (Json) -> bool, name: str = "property", config: Config = Config()) -> Outcome {
+    plant seed_value = config.seed_value ?? default_seed()
+    plant runs = config.runs ?? default_runs(100)
+    plant r = random.seeded(seed_value)
+    for i in 0..runs {
+        plant size = if runs <= 1 { config.max_size } else { i * config.max_size // (runs - 1) }
+        plant value = gen.make(r, size)
+        if plant reason = failure_of(prop, value) {
+            plant out = Outcome(bad, name, seed_value, i + 1, value, value, 0, reason)
+            shrink_outcome(gen, prop, out, config.max_shrink_tries)
+            return out
+        }
+    }
+    return Outcome(good, name, seed_value, runs)
+}
+
+## Shrink a failed outcome's counterexample as far as it goes.
+branch shrink_outcome(gen: Gen, prop: (Json) -> bool, out: Outcome, max_tries: int) {
+    plant tries = 0
+    plant progress = good
+    while progress and tries < max_tries {
+        progress = bad
+        for candidate in gen.shrink(out.counterexample) {
+            tries += 1
+            if plant reason = failure_of(prop, candidate) {
+                out.counterexample = candidate
+                out.reason = reason
+                out.shrinks += 1
+                progress = good
+                break
+            }
+            if tries >= max_tries {
+                break
+            }
+        }
+    }
+}
+
+## Check that `prop` holds for values from `gen`: on a failure, throw an
+## `AssertError` with the shrunk counterexample and the seed. A property
+## fails by giving `bad` or by throwing (so `assert` and `expect` work
+## inside it).
+branch check(gen: Gen, prop: (Json) -> bool, name: str = "property", config: Config = Config()) {
+    plant out = run(gen, prop, name, config)
+    if not out.passed {
+        throw AssertError(out.report())
+    }
+}
+
+## `check` for ints from `low` to `high`.
+branch for_all_int(prop: (int) -> bool, low: int = -1000, high: int = 1000, name: str = "property", config: Config = Config()) {
+    check(integers(low, high), (v) => prop(v.int() ?? 0), name, config)
+}
+
+## `check` for floats from `low` to `high`.
+branch for_all_float(prop: (float) -> bool, low: float = -1000.0, high: float = 1000.0, name: str = "property", config: Config = Config()) {
+    check(floats(low, high), (v) => prop(v.float() ?? 0.0), name, config)
+}
+
+## `check` for strings from `alphabet`.
+branch for_all_str(prop: (str) -> bool, alphabet: str = PRINTABLE, name: str = "property", config: Config = Config()) {
+    check(text(alphabet), (v) => prop(v.str() ?? ""), name, config)
+}
+
+## The ints of a Json list.
+branch ints_of(v: Json) -> list[int] {
+    plant out: list[int] = []
+    for x in v.list() ?? [] {
+        out.push(x.int() ?? 0)
+    }
+    return out
+}
+
+## The strings of a Json list.
+branch strs_of(v: Json) -> list[str] {
+    plant out: list[str] = []
+    for x in v.list() ?? [] {
+        out.push(x.str() ?? "")
+    }
+    return out
+}
+
+## `check` for lists of ints from `low` to `high`.
+branch for_all_ints(prop: (list[int]) -> bool, low: int = -1000, high: int = 1000, name: str = "property", config: Config = Config()) {
+    check(lists(integers(low, high)), (v) => prop(ints_of(v)), name, config)
+}
+
+## `check` for lists of strings from `alphabet`.
+branch for_all_strs(prop: (list[str]) -> bool, alphabet: str = PRINTABLE, name: str = "property", config: Config = Config()) {
+    check(lists(text(alphabet, max_len: 20)), (v) => prop(strs_of(v)), name, config)
+}
+
+## `count` values from `gen`, made from the seed `seed_value` at sizes
+## growing to `max_size`: to see what a generator makes.
+branch sample(gen: Gen, count: int = 10, seed_value: int = 1, max_size: int = 100) -> list[Json] {
+    plant r = random.seeded(seed_value)
+    plant out: list[Json] = []
+    for i in 0..count {
+        plant size = if count <= 1 { max_size } else { i * max_size // (count - 1) }
+        out.push(gen.make(r, size))
+    }
+    return out
+}
