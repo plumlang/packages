@@ -1,0 +1,386 @@
+## expect: fluent assertions with clear failure messages, for `plum test`.
+##
+##     seed expect
+##
+##     branch test_user() {
+##         expect.that(user_count()).to_equal(3)
+##         expect.that(names()).to_contain("Ada").to_have_length(3)
+##         expect.calling(() => {
+##             parse_age("x")
+##         }).to_throw("ValueError", containing: "not a number")
+##     }
+##
+## Every matcher throws an `AssertError` when it fails, so the test fails
+## with a message that shows both values and where they differ. A matcher
+## that passes returns the expectation, so matchers chain.
+
+seed json
+seed math
+seed ./diff
+seed ./pattern
+
+## An expectation about a value: made by `that`, checked by its `to_`
+## matchers.
+tree Expectation {
+    ## The value being checked.
+    actual: Json
+    ## Named in failure messages ("user count: expected ..."), if given.
+    label: str = ""
+
+    ## Fail with `message`, prefixed by the label.
+    branch fail(message: str) {
+        plant text = if self.label == "" { message } else { "{self.label}: {message}" }
+        throw AssertError(text)
+    }
+
+    ## Equal to `expected`: lists item by item, objects key by key (in any
+    ## order), numbers by value (`1` equals `1.0`).
+    branch to_equal(expected: Json) -> Expectation {
+        if plant m = diff.first_difference(expected, self.actual) {
+            self.fail(equal_message(expected, self.actual, m))
+        }
+        return self
+    }
+
+    ## Not equal to `other`.
+    branch not_to_equal(other: Json) -> Expectation {
+        if diff.first_difference(other, self.actual) == none {
+            self.fail("expected a value other than {diff.show(other)}")
+        }
+        return self
+    }
+
+    ## `none` (JSON null).
+    branch to_be_none() -> Expectation {
+        if not self.actual.is_null() {
+            self.fail("expected none, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## Anything but `none`.
+    branch not_to_be_none() -> Expectation {
+        if self.actual.is_null() {
+            self.fail("expected a value, got none")
+        }
+        return self
+    }
+
+    ## The bool `good` (true).
+    branch to_be_true() -> Expectation {
+        if self.actual.bool() != good {
+            self.fail("expected good (true), got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## The bool `bad` (false).
+    branch to_be_false() -> Expectation {
+        if self.actual.bool() != bad {
+            self.fail("expected bad (false), got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## Of the type named: `"int"`, `"float"`, `"number"` (either), `"str"`,
+    ## `"bool"`, `"list"`, `"map"` or `"none"`.
+    branch to_be_a(type_name: str) -> Expectation {
+        plant got = type_of(self.actual)
+        plant ok = got == type_name or (type_name == "number" and (got == "int" or got == "float"))
+        if not ok {
+            self.fail("expected {diff.article(type_name)}, got {diff.article(got)}: {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    branch number(what: str) -> float {
+        if plant x = self.actual.float() {
+            return x
+        }
+        self.fail("expected a number {what}, got {diff.show(self.actual)}")
+        return 0.0
+    }
+
+    ## A number greater than `limit`.
+    branch to_be_greater_than(limit: float) -> Expectation {
+        if not (self.number("greater than {limit}") > limit) {
+            self.fail("expected a number greater than {limit}, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A number greater than or equal to `limit`.
+    branch to_be_at_least(limit: float) -> Expectation {
+        if not (self.number("at least {limit}") >= limit) {
+            self.fail("expected a number at least {limit}, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A number less than `limit`.
+    branch to_be_less_than(limit: float) -> Expectation {
+        if not (self.number("less than {limit}") < limit) {
+            self.fail("expected a number less than {limit}, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A number less than or equal to `limit`.
+    branch to_be_at_most(limit: float) -> Expectation {
+        if not (self.number("at most {limit}") <= limit) {
+            self.fail("expected a number at most {limit}, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A number from `low` to `high`, both included.
+    branch to_be_between(low: float, high: float) -> Expectation {
+        plant x = self.number("from {low} to {high}")
+        if not (x >= low and x <= high) {
+            self.fail("expected a number from {low} to {high}, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A number within `tolerance` of `expected` (absolute), or within
+    ## `relative` times the size of `expected` when that is larger.
+    branch to_be_close_to(expected: float, tolerance: float = 0.000000001, relative: float = 0.0) -> Expectation {
+        plant x = self.number("close to {expected}")
+        plant allowed = math.max(tolerance, relative * math.abs(expected))
+        plant off = math.abs(x - expected)
+        if not (off <= allowed) {
+            self.fail("expected a number within {allowed} of {expected}, got {x} (off by {off})")
+        }
+        return self
+    }
+
+    ## Contains `item`: an item of a list (compared as `to_equal` does), a
+    ## part of a string, or a key of a map.
+    branch to_contain(item: Json) -> Expectation {
+        if not contains(self.actual, item) {
+            self.fail("expected {diff.show(self.actual)} to contain {diff.show(item)}")
+        }
+        return self
+    }
+
+    ## Does not contain `item` (see `to_contain`).
+    branch not_to_contain(item: Json) -> Expectation {
+        if contains(self.actual, item) {
+            self.fail("expected {diff.show(self.actual)} not to contain {diff.show(item)}")
+        }
+        return self
+    }
+
+    ## A map with `key`, whose value equals `value`.
+    branch to_have_entry(key: str, value: Json) -> Expectation {
+        plant m = self.actual.map()
+        if m == none {
+            self.fail("expected a map with the key \"{key}\", got {diff.show(self.actual)}")
+        }
+        plant members = m ?? {:}
+        if plant got = members.get(key) {
+            if plant mismatch = diff.first_difference(value, got, diff.member_path("$", key)) {
+                self.fail(equal_message(value, got, mismatch))
+            }
+        } else {
+            self.fail("expected the key \"{key}\" in {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A list, string or map of `count` items, characters or keys.
+    branch to_have_length(count: int) -> Expectation {
+        plant t = self.actual.type_name()
+        if t != "list" and t != "string" and t != "object" {
+            self.fail("expected something with a length, got {diff.show(self.actual)}")
+        }
+        plant got = self.actual.len()
+        if got != count {
+            self.fail("expected a length of {count}, got {got}: {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## An empty list, string or map.
+    branch to_be_empty() -> Expectation {
+        plant t = self.actual.type_name()
+        if (t != "list" and t != "string" and t != "object") or self.actual.len() != 0 {
+            self.fail("expected an empty list, string or map, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    branch text(what: str) -> str {
+        if plant s = self.actual.str() {
+            return s
+        }
+        self.fail("expected a string {what}, got {diff.show(self.actual)}")
+        return ""
+    }
+
+    ## A string starting with `prefix`.
+    branch to_start_with(prefix: str) -> Expectation {
+        if not self.text("starting with {diff.show(prefix)}").starts_with(prefix) {
+            self.fail("expected a string starting with {diff.show(prefix)}, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A string ending with `suffix`.
+    branch to_end_with(suffix: str) -> Expectation {
+        if not self.text("ending with {diff.show(suffix)}").ends_with(suffix) {
+            self.fail("expected a string ending with {diff.show(suffix)}, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A string that the regular expression `regex` matches somewhere (use
+    ## `^` and `$` to match all of it). Write `\{` and `\}` for braces.
+    branch to_match(regex: str) -> Expectation {
+        plant p = pattern.compile(regex)
+        if not p.search(self.text("matching {p}")) {
+            self.fail("expected a string matching {p}, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A string that `regex` does not match anywhere.
+    branch not_to_match(regex: str) -> Expectation {
+        plant p = pattern.compile(regex)
+        if p.search(self.text("not matching {p}")) {
+            self.fail("expected a string not matching {p}, got {diff.show(self.actual)}")
+        }
+        return self
+    }
+
+    ## A value for which `check` gives `good`; `description` names the
+    ## check in the failure message.
+    branch to_satisfy(check: (Json) -> bool, description: str = "the check") -> Expectation {
+        if not check(self.actual) {
+            self.fail("expected {diff.show(self.actual)} to satisfy {description}")
+        }
+        return self
+    }
+}
+
+## A function to run, made by `calling`; check what it throws with
+## `to_throw` or `not_to_throw`.
+tree Call {
+    ## The function.
+    f: () -> none
+    ## Named in failure messages, if given.
+    label: str = ""
+
+    branch fail(message: str) {
+        plant text = if self.label == "" { message } else { "{self.label}: {message}" }
+        throw AssertError(text)
+    }
+
+    ## Runs the function and expects it to throw: an error whose tree is
+    ## `type_name` (exactly; `"Error"` or `""` accept any), whose message
+    ## contains `containing`. Gives the error, for more checks.
+    branch to_throw(type_name: str = "", containing: str = "") -> Error {
+        plant caught: Error? = none
+        try {
+            self.f()
+        } catch e {
+            caught = e
+        }
+        if plant e = caught {
+            plant name = type_of(e)
+            if type_name != "" and type_name != "Error" and name != type_name {
+                self.fail("expected {diff.article(type_name)} to be thrown, got {diff.article(name)}: {e.message}")
+            }
+            if not e.message.contains(containing) {
+                self.fail("expected an error whose message contains {json.stringify(containing)}, got {diff.article(name)}: {json.stringify(e.message)}")
+            }
+            return e
+        }
+        plant what = if type_name == "" { "an error" } else { diff.article(type_name) }
+        self.fail("expected {what} to be thrown, but nothing was thrown")
+        return Error("unreachable")
+    }
+
+    ## Runs the function and expects it not to throw.
+    branch not_to_throw() {
+        try {
+            self.f()
+        } catch e {
+            self.fail("expected nothing to be thrown, got {diff.article(type_of(e))}: {e.message}")
+        }
+    }
+}
+
+## An expectation about `actual`, any data value (int, float, str, bool,
+## none, a list or a map with str keys, nested). `label` names it in
+## failure messages.
+branch that(actual: Json, label: str = "") -> Expectation => Expectation(actual, label)
+
+## A function to run and check for errors: `expect.calling(f).to_throw()`.
+branch calling(f: () -> none, label: str = "") -> Call => Call(f, label)
+
+## Fail the test now with `message`.
+branch fail(message: str) {
+    throw AssertError(message)
+}
+
+## Does `container` contain `item`? (see `Expectation.to_contain`)
+branch contains(container: Json, item: Json) -> bool {
+    plant t = container.type_name()
+    if t == "list" {
+        for x in container.list() ?? [] {
+            if diff.first_difference(item, x) == none {
+                return good
+            }
+        }
+        return bad
+    }
+    if t == "string" {
+        if plant part = item.str() {
+            return (container.str() ?? "").contains(part)
+        }
+        return bad
+    }
+    if t == "object" {
+        if plant key = item.str() {
+            return key in (container.map() ?? {:})
+        }
+        return bad
+    }
+    return bad
+}
+
+## Are `a` and `b` equal, as `to_equal` compares them?
+branch equal(a: Json, b: Json) -> bool => diff.first_difference(a, b) == none
+
+## The failure message of `to_equal`.
+branch equal_message(expected: Json, actual: Json, m: diff.Mismatch) -> str {
+    plant lines = ["expected values to be equal"]
+    if m.path != "$" {
+        lines.push("at {m.path}: {m.reason}")
+    } else if m.reason != "the strings differ" {
+        lines.push(m.reason)
+    }
+    plant e = m.expected.str()
+    plant a = m.actual.str()
+    if e != none and a != none {
+        plant es = e ?? ""
+        plant as_ = a ?? ""
+        if es.contains("\n") or as_.contains("\n") {
+            plant pos = diff.first_position(es, as_)
+            lines.push("first difference at line {pos.line}, column {pos.column}; diff (- expected, + actual):")
+            lines = lines + diff.line_diff(es, as_)
+        } else {
+            lines = lines + diff.string_lines(es, as_)
+        }
+    } else {
+        lines.push("  expected: {diff.show(m.expected)}")
+        lines.push("  actual:   {diff.show(m.actual)}")
+    }
+    if m.path != "$" {
+        lines.push("whole value:")
+        lines.push("  expected: {diff.show(expected)}")
+        lines.push("  actual:   {diff.show(actual)}")
+    }
+    return lines.join("\n")
+}

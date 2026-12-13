@@ -1,0 +1,159 @@
+seed test
+seed fs
+seed path
+seed uuid
+seed ./snapshot
+
+# A fresh folder of snapshots, with update and CI as given.
+branch fresh(update: bool = bad, ci: bool = bad) -> snapshot.Snapshots {
+    plant dir = path.join([fs.temp_dir(), "snapshot-test-" + uuid.v4(), "nested"])
+    return snapshot.Snapshots(dir, update, ci)
+}
+
+branch clean(s: snapshot.Snapshots) {
+    if fs.exists(s.dir) {
+        for name in fs.list(s.dir) {
+            fs.remove(path.join([s.dir, name]))
+        }
+        fs.remove(s.dir)
+        fs.remove(path.parent(s.dir))
+    }
+}
+
+branch failure(f: () -> none) -> str {
+    plant e = test.throws(f)
+    assert(e is AssertError, "expected an AssertError, got {type_of(e)}: {e.message}")
+    return e.message
+}
+
+branch test_first_run_writes_the_snapshot() {
+    plant s = fresh()
+    assert(s.check("report", "a\nb\n") == "new")
+    assert(fs.read(path.join([s.dir, "report.snap"])) == "a\nb\n")
+    assert(s.check("report", "a\nb\n") == "same")
+    clean(s)
+}
+
+branch test_a_change_fails_with_a_diff() {
+    plant s = fresh()
+    s.check("report", "one\ntwo\nthree\n")
+    plant msg = failure(() => {
+        s.check("report", "one\n2\nthree\n")
+    })
+    assert(msg.contains("snapshot \"report\" doesn't match"), msg)
+    assert(msg.contains("- two"), msg)
+    assert(msg.contains("+ 2"), msg)
+    assert(msg.contains("  one"), msg)
+    assert(msg.contains("UPDATE_SNAPSHOTS=1"), msg)
+    assert(s.read("report") == "one\ntwo\nthree\n", "a failed check leaves the snapshot alone")
+    clean(s)
+}
+
+branch test_update_rewrites() {
+    plant s = fresh()
+    s.check("x", "old")
+    s.update = good
+    assert(s.check("x", "new") == "updated")
+    assert(s.read("x") == "new")
+    assert(s.check("x", "new") == "same")
+    clean(s)
+}
+
+branch test_ci_refuses_to_write_missing() {
+    plant s = fresh(ci: good)
+    plant msg = failure(() => {
+        s.check("missing", "text")
+    })
+    assert(msg.contains("is missing"), msg)
+    assert(msg.contains("CI is set"), msg)
+    assert(s.read("missing") == none)
+    clean(s)
+}
+
+branch test_ci_with_update_writes() {
+    plant s = fresh(update: good, ci: good)
+    assert(s.check("a", "1") == "new")
+    clean(s)
+}
+
+branch test_ci_still_compares_existing() {
+    plant s = fresh()
+    s.check("a", "1")
+    s.ci = good
+    assert(s.check("a", "1") == "same")
+    clean(s)
+}
+
+branch test_crlf_is_normalized() {
+    plant s = fresh()
+    fs.make_dir(path.parent(s.dir))
+    fs.make_dir(s.dir)
+    fs.write(path.join([s.dir, "win.snap"]), "a\r\nb\r\n")
+    assert(s.check("win", "a\nb\n") == "same")
+    assert(s.check("win", "a\r\nb\r\n") == "same")
+    clean(s)
+}
+
+branch test_json_and_lines() {
+    plant s = fresh()
+    plant data: Json = {"name": "Ada", "langs": ["plum"]}
+    s.check_json("user", data)
+    assert(s.read("user") == "\{\n  \"name\": \"Ada\",\n  \"langs\": [\n    \"plum\"\n  ]\n\}\n", s.read("user") ?? "none")
+    assert(s.check_json("user", data) == "same")
+    s.check_lines("names", ["a", "b"])
+    assert(s.read("names") == "a\nb\n")
+    plant msg = failure(() => {
+        s.check_json("user", {"name": "Bob", "langs": ["plum"]})
+    })
+    assert(msg.contains("-   \"name\": \"Ada\","), msg)
+    assert(msg.contains("+   \"name\": \"Bob\","), msg)
+    clean(s)
+}
+
+branch test_empty_text() {
+    plant s = fresh()
+    assert(s.check("empty", "") == "new")
+    assert(s.check("empty", "") == "same")
+    failure(() => {
+        s.check("empty", "x")
+    })
+    clean(s)
+}
+
+branch test_bad_names() {
+    plant s = fresh()
+    for name in ["", "../escape", ".hidden", "a/b", "a b", "x".repeat(101)] {
+        plant e = test.throws(() => {
+            s.check(name, "text")
+        })
+        assert(e is ValueError, "'{name}' gave {type_of(e)}")
+    }
+    assert(snapshot.is_valid_name("user-list_v2.txt"))
+    assert(not fs.exists(s.dir), "nothing written for bad names")
+}
+
+branch test_module_functions_use_default_dir() {
+    plant name = "module-test-" + uuid.v4()
+    plant file = path.join([snapshot.DEFAULT_DIR, name + ".snap"])
+    plant made_dir = not fs.exists(snapshot.DEFAULT_DIR)
+    if snapshot.env_flag("CI") and not snapshot.env_flag("UPDATE_SNAPSHOTS") {
+        failure(() => {
+            snapshot.check(name, "hello")
+        })
+        return
+    }
+    plant result = snapshot.check(name, "hello")
+    plant ok = fs.exists(file)
+    if ok {
+        fs.remove(file)
+    }
+    if made_dir and fs.exists(snapshot.DEFAULT_DIR) and len(fs.list(snapshot.DEFAULT_DIR)) == 0 {
+        fs.remove(snapshot.DEFAULT_DIR)
+    }
+    assert(result == "new" or result == "same", result)
+    assert(ok, "wrote {file}")
+}
+
+branch test_env_flag_reads_unset_as_false() {
+    assert(not snapshot.env_flag("SNAPSHOT_TEST_SURELY_UNSET_VARIABLE"))
+}

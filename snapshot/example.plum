@@ -1,0 +1,17 @@
+## An example: `plum run .` checks a snapshot in a temporary folder twice,
+## then shows the failure a change gives.
+seed fs
+seed path
+seed uuid
+seed ./snapshot
+
+plant shots = snapshot.Snapshots(path.join([fs.temp_dir(), "snapshot-demo-" + uuid.v4()]), bad, bad)
+drop(shots.check("greeting", "Hello,\nworld!\n"))  # new
+drop(shots.check("greeting", "Hello,\nworld!\n"))  # same
+try {
+    shots.check("greeting", "Hello,\nplum!\n")
+} catch e {
+    drop(e.message)
+}
+fs.remove(shots.path_of("greeting"))
+fs.remove(shots.dir)

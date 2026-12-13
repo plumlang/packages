@@ -1,0 +1,239 @@
+## Showing values and the differences between them, for failure messages.
+
+seed json
+
+## A value as text for a message: JSON, on one line when it is short,
+## indented over several lines when it is long.
+branch show(value: Json) -> str {
+    plant text = try json.stringify(value)
+    if plant line = text {
+        if len(line) <= 72 {
+            return line
+        }
+        return json.stringify(value, indent: 2)
+    }
+    return str(value)  # JSON has no NaN or infinity
+}
+
+## "a" or "an", as the word needs: `article("int")` is "an int".
+branch article(word: str) -> str {
+    if word != "" and "aeiou".contains(word[0].lower()) {
+        return "an {word}"
+    }
+    return "a {word}"
+}
+
+## Where two values first differ.
+tree Mismatch {
+    ## The path from the top: `$`, `$.name`, `$.items[2]`.
+    path: str
+    ## What differs there, as a sentence.
+    reason: str
+    ## The expected value there.
+    expected: Json
+    ## The actual value there.
+    actual: Json
+}
+
+## Are two numbers equal? Ints are compared exactly; NaN equals NaN.
+branch numbers_equal(a: Json, b: Json) -> bool {
+    if type_of(a) == "int" and type_of(b) == "int" {
+        return (a.int() ?? 0) == (b.int() ?? 0)
+    }
+    plant x = a.float() ?? 0.0
+    plant y = b.float() ?? 0.0
+    if x != x and y != y {
+        return good
+    }
+    return x == y
+}
+
+## The first place where `actual` differs from `expected`, or none if
+## they are equal. Numbers compare by value (1 equals 1.0); object keys
+## in any order.
+branch first_difference(expected: Json, actual: Json, path: str = "$") -> Mismatch? {
+    plant te = expected.type_name()
+    plant ta = actual.type_name()
+    if te != ta {
+        return Mismatch(path, "expected {article(te)}, got {article(ta)}", expected, actual)
+    }
+    if te == "number" {
+        if numbers_equal(expected, actual) {
+            return none
+        }
+        return Mismatch(path, "the numbers differ", expected, actual)
+    }
+    if te == "list" {
+        plant es = expected.list() ?? []
+        plant as_ = actual.list() ?? []
+        plant n = if len(es) < len(as_) { len(es) } else { len(as_) }
+        for i in 0..n {
+            if plant m = first_difference(es[i], as_[i], "{path}[{i}]") {
+                return m
+            }
+        }
+        if len(es) != len(as_) {
+            return Mismatch(path, "expected {len(es)} items, got {len(as_)}", expected, actual)
+        }
+        return none
+    }
+    if te == "object" {
+        plant em = expected.map() ?? {:}
+        plant am = actual.map() ?? {:}
+        for key, value in em {
+            if plant other = am.get(key) {
+                if plant m = first_difference(value, other, member_path(path, key)) {
+                    return m
+                }
+            } else {
+                return Mismatch(path, "the key \"{key}\" is missing", expected, actual)
+            }
+        }
+        for key, value in am {
+            if not (key in em) {
+                return Mismatch(path, "the key \"{key}\" was not expected", expected, actual)
+            }
+        }
+        return none
+    }
+    if expected == actual {
+        return none
+    }
+    return Mismatch(path, "the {te}s differ", expected, actual)
+}
+
+## `$.name` for a plain key, `$["a key"]` for any other.
+branch member_path(path: str, key: str) -> str {
+    plant plain = key != "" and not key[0].is_digit()
+    for c in key.chars() {
+        if not (c == "_" or c.is_alpha() or c.is_digit()) {
+            plain = bad
+        }
+    }
+    if plain {
+        return "{path}.{key}"
+    }
+    return "{path}[{json.stringify(key)}]"
+}
+
+## Where two strings first differ: the line and column (from 1), and
+## the number of characters they share at the start.
+tree Position {
+    ## The line of the first difference.
+    line: int
+    ## The column of the first difference on that line.
+    column: int
+    ## How many characters the strings have in common before it.
+    common: int
+}
+
+## Where `actual` first differs from `expected`.
+branch first_position(expected: str, actual: str) -> Position {
+    plant e = expected.chars()
+    plant a = actual.chars()
+    plant i = 0
+    while i < len(e) and i < len(a) and e[i] == a[i] {
+        i += 1
+    }
+    plant line = 1
+    plant start = 0
+    for j in 0..i {
+        if e[j] == "\n" {
+            line += 1
+            start = j + 1
+        }
+    }
+    return Position(line, i - start + 1, i)
+}
+
+## Lines for a message about two single-line strings: both, quoted, and
+## a caret under the first difference when they are long.
+branch string_lines(expected: str, actual: str) -> list[str] {
+    plant out = ["  expected: {json.stringify(expected)}", "  actual:   {json.stringify(actual)}"]
+    if len(expected) > 20 or len(actual) > 20 {
+        plant pos = first_position(expected, actual)
+        plant shared = json.stringify(actual.chars()[0..pos.common].join(""))
+        out.push("            " + " ".repeat(len(shared) - 1) + "^ first difference at column {pos.column}")
+    }
+    return out
+}
+
+## A line diff of two texts: unchanged lines start with two spaces,
+## removed (expected) ones with `- `, added (actual) ones with `+ `.
+## Long unchanged runs are cut to `context` lines around each change.
+branch line_diff(expected: str, actual: str, context: int = 2) -> list[str] {
+    plant a = expected.split("\n")
+    plant b = actual.split("\n")
+    if expected.ends_with("\n") and actual.ends_with("\n") {
+        a.pop()  # both end with a line break: no empty last line to show
+        b.pop()
+    }
+    plant n = len(a)
+    plant m = len(b)
+    # lengths of the longest common subsequence of a[i..] and b[j..]
+    plant table: list[list[int]] = []
+    for i in 0..=n {
+        plant row: list[int] = []
+        for j in 0..=m {
+            row.push(0)
+        }
+        table.push(row)
+    }
+    plant i = n - 1
+    while i >= 0 {
+        plant j = m - 1
+        while j >= 0 {
+            if a[i] == b[j] {
+                table[i][j] = table[i + 1][j + 1] + 1
+            } else if table[i + 1][j] >= table[i][j + 1] {
+                table[i][j] = table[i + 1][j]
+            } else {
+                table[i][j] = table[i][j + 1]
+            }
+            j -= 1
+        }
+        i -= 1
+    }
+    plant lines: list[str] = []
+    i = 0
+    plant j = 0
+    while i < n or j < m {
+        if i < n and j < m and a[i] == b[j] {
+            lines.push("  " + a[i])
+            i += 1
+            j += 1
+        } else if i < n and (j >= m or table[i + 1][j] >= table[i][j + 1]) {
+            lines.push("- " + a[i])
+            i += 1
+        } else {
+            lines.push("+ " + b[j])
+            j += 1
+        }
+    }
+    # keep only the changes and `context` lines around them
+    plant keep: list[bool] = []
+    for line in lines {
+        keep.push(bad)
+    }
+    for k in 0..len(lines) {
+        if not lines[k].starts_with("  ") {
+            plant lo = if k - context < 0 { 0 } else { k - context }
+            plant hi = if k + context >= len(lines) { len(lines) - 1 } else { k + context }
+            for x in lo..=hi {
+                keep[x] = good
+            }
+        }
+    }
+    plant out: list[str] = []
+    plant skipped = bad
+    for k in 0..len(lines) {
+        if keep[k] {
+            out.push(lines[k])
+            skipped = bad
+        } else if not skipped {
+            out.push("  ...")
+            skipped = good
+        }
+    }
+    return out
+}

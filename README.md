@@ -20,6 +20,7 @@ plum add slugify
 | [colour](colour/) | Colours: hex, RGB, HSL and HSV, CSS colour strings and the 148 named colours, lighten, mix and invert, WCAG contrast ratios. |
 | [cookies](cookies/) | HTTP cookies for `net.http`: read the `Cookie` header, write `Set-Cookie` with every attribute, parse `Set-Cookie`, and sign values with HMAC-SHA256. |
 | [cors](cors/) | Cross-origin resource sharing (CORS) middleware for `net.http`: allowed origins with wildcards, preflight requests, credentials, exposed headers and max age. |
+| [expect](expect/) | Fluent assertions for `plum test`: equal, contains, close to, throws, matches a regex, with messages that show where values differ. |
 | [figlet](figlet/) | ASCII-art banners: two built-in fonts covering all printable ASCII, and FIGlet .flf fonts with full width, kerning and smushing like the figlet program. |
 | [flags](flags/) | Declarative command-line parsing: flags, typed options with defaults and env fallbacks, positionals, subcommands, generated `--help` and `--version`, and errors that suggest what you meant. |
 | [frontmatter](frontmatter/) | Split YAML (a documented subset), TOML or JSON front matter from Markdown documents, read it as Json, and write it back. |
@@ -35,10 +36,12 @@ plum add slugify
 | [matrix](matrix/) | Dense float matrices and vectors: arithmetic, transpose, determinant, inverse, rank, powers and solving linear systems with partial pivoting. |
 | [progress](progress/) | Progress bars and spinners for terminals, with rate and time left; plain milestone lines when the output isn't a terminal. |
 | [prompt](prompt/) | Ask questions on the terminal: text with defaults and validation, yes/no, a choice from a list, several choices, numbers in a range; asks again on a bad answer. |
+| [quickcheck](quickcheck/) | Property-based testing for `plum test`: generators for ints, floats, strings, lists and records, shrinking of failing cases, reproducible seeds. |
 | [rate-limit](rate-limit/) | Token-bucket rate limiting per key (client address, API key, user), with `net.http` middleware that answers 429 with `Retry-After` and `RateLimit` headers. |
 | [roman](roman/) | Roman numerals: encode and decode 1 to 3999, with validation that says what is wrong. |
 | [router](router/) | Express-style routing for `net.http`: typed, optional and wildcard parameters, groups with their own middleware, 404 and 405 with `Allow`, errors as JSON, and JSON API helpers. |
 | [slugify](slugify/) | Text to URL slugs: lowercase ASCII words joined by `-`, accents folded. |
+| [snapshot](snapshot/) | Snapshot testing for `plum test`: the first run stores the output, later runs compare and show a line diff; `UPDATE_SNAPSHOTS=1` accepts changes. |
 | [static-files](static-files/) | Serve a folder over `net.http` safely: no path traversal or dotfiles, content types, `ETag` and 304, Range requests, `Cache-Control`, `index.html` and single-page-app fallback. |
 | [table](table/) | Render rows as aligned text tables: box-drawing, ASCII and Markdown borders, per-column alignment, wrapping to a width, colour-aware. |
 | [trie](trie/) | A prefix tree of words: insert, lookup, remove, prefix search, counting and weighted autocomplete. |

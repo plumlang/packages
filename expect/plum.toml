@@ -1,0 +1,11 @@
+[package]
+name = "expect"
+version = "1.0.0"
+entry = "example.plum"
+lib = "expect.plum"
+description = "Fluent assertions for plum test: equal, contains, close to, throws, matches a regex, with messages that show where values differ"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["testing", "assertions", "expect", "test"]
+plum = ">=2.3"

@@ -1,0 +1,284 @@
+seed test
+seed ./expect
+
+# The message of the AssertError that `f` throws.
+branch failure(f: () -> none) -> str {
+    plant e = test.throws(f)
+    assert(e is AssertError, "expected an AssertError, got {type_of(e)}: {e.message}")
+    return e.message
+}
+
+branch has(text: str, part: str) {
+    assert(text.contains(part), "expected the message to contain '{part}', got:\n{text}")
+}
+
+branch test_equal_passes_for_equal_values() {
+    expect.that(3).to_equal(3)
+    expect.that("plum").to_equal("plum")
+    expect.that([1, 2, 3]).to_equal([1, 2, 3])
+    expect.that({"a": 1, "b": [good, none]}).to_equal({"b": [good, none], "a": 1})
+    expect.that(none).to_equal(none)
+}
+
+branch test_numbers_compare_by_value() {
+    expect.that(1).to_equal(1.0)
+    expect.that(0.0 / 0.0).to_equal(0.0 / 0.0)
+    expect.that(9007199254740993).not_to_equal(9007199254740992)
+}
+
+branch test_equal_reports_path_of_first_difference() {
+    plant msg = failure(() => {
+        expect.that({"users": [{"name": "Ada"}, {"name": "Bob"}]}).to_equal({"users": [{"name": "Ada"}, {"name": "Rob"}]})
+    })
+    has(msg, "at $.users[1].name: the strings differ")
+    has(msg, "expected: \"Rob\"")
+    has(msg, "actual:   \"Bob\"")
+    has(msg, "whole value:")
+}
+
+branch test_equal_reports_type_and_length() {
+    has(failure(() => {
+        expect.that("3").to_equal(3)
+    }), "expected a number, got a string")
+    has(failure(() => {
+        expect.that([1, 2]).to_equal([1, 2, 3])
+    }), "expected 3 items, got 2")
+    has(failure(() => {
+        expect.that({"a": 1}).to_equal({"a": 1, "b": 2})
+    }), "the key \"b\" is missing")
+    has(failure(() => {
+        expect.that({"a": 1, "odd key": 2}).to_equal({"a": 1})
+    }), "the key \"odd key\" was not expected")
+    has(failure(() => {
+        expect.that({"odd key": [1]}).to_equal({"odd key": [2]})
+    }), "at $[\"odd key\"][0]: the numbers differ")
+}
+
+branch test_long_strings_get_a_caret() {
+    plant msg = failure(() => {
+        expect.that("the quick brown fox jumps").to_equal("the quick brown cat jumps")
+    })
+    has(msg, "^ first difference at column 17")
+    plant lines = msg.lines()
+    plant caret = lines[len(lines) - 1].find("^") ?? -1
+    plant actual_line = lines[len(lines) - 2]
+    assert(actual_line[caret] == "f", "caret under '{actual_line[caret]}' in:\n{msg}")
+}
+
+branch test_multiline_strings_get_a_line_diff() {
+    plant msg = failure(() => {
+        expect.that("one\ntwo\nthree\nfour").to_equal("one\n2\nthree\nfour")
+    })
+    has(msg, "first difference at line 2, column 1")
+    has(msg, "- 2")
+    has(msg, "+ two")
+    has(msg, "  three")
+}
+
+branch test_label_prefixes_message() {
+    has(failure(() => {
+        expect.that(2, "user count").to_equal(3)
+    }), "user count: expected values to be equal")
+}
+
+branch test_not_to_equal() {
+    expect.that([1]).not_to_equal([2])
+    has(failure(() => {
+        expect.that([1]).not_to_equal([1.0])
+    }), "expected a value other than [1.0]")
+}
+
+branch test_none_and_bools() {
+    plant missing: str? = none
+    expect.that(missing).to_be_none()
+    expect.that("x").not_to_be_none()
+    expect.that(good).to_be_true()
+    expect.that(bad).to_be_false()
+    has(failure(() => {
+        expect.that(1).to_be_true()
+    }), "expected good (true), got 1")
+    has(failure(() => {
+        expect.that("x").to_be_none()
+    }), "expected none, got \"x\"")
+    has(failure(() => {
+        expect.that(missing).not_to_be_none()
+    }), "expected a value, got none")
+    has(failure(() => {
+        expect.that(good).to_be_false()
+    }), "expected bad (false)")
+}
+
+branch test_to_be_a() {
+    expect.that(1).to_be_a("int").to_be_a("number")
+    expect.that(1.5).to_be_a("float").to_be_a("number")
+    expect.that("s").to_be_a("str")
+    expect.that([1]).to_be_a("list")
+    expect.that({"a": 1}).to_be_a("map")
+    expect.that(none).to_be_a("none")
+    has(failure(() => {
+        expect.that(1.5).to_be_a("int")
+    }), "expected an int, got a float: 1.5")
+}
+
+branch test_comparisons() {
+    expect.that(5).to_be_greater_than(4).to_be_at_least(5).to_be_less_than(6).to_be_at_most(5)
+    expect.that(2.5).to_be_between(2, 3)
+    expect.that(2).to_be_between(2, 2)
+    has(failure(() => {
+        expect.that(4).to_be_greater_than(4)
+    }), "expected a number greater than 4.0, got 4")
+    has(failure(() => {
+        expect.that(7).to_be_between(1, 5)
+    }), "from 1.0 to 5.0, got 7")
+    has(failure(() => {
+        expect.that("5").to_be_less_than(6)
+    }), "expected a number less than 6.0, got \"5\"")
+    has(failure(() => {
+        expect.that(0.0 / 0.0).to_be_at_most(1)
+    }), "at most")
+}
+
+branch test_close_to() {
+    expect.that(0.1 + 0.2).to_be_close_to(0.3)
+    expect.that(100.5).to_be_close_to(100, tolerance: 0.5)
+    expect.that(1000001).to_be_close_to(1000000, relative: 0.000001)
+    has(failure(() => {
+        expect.that(0.31).to_be_close_to(0.3, tolerance: 0.001)
+    }), "expected a number within 0.001 of 0.3, got 0.31")
+}
+
+branch test_contain() {
+    expect.that([1, 2, 3]).to_contain(2).not_to_contain(4)
+    expect.that([[1], [2]]).to_contain([2])
+    expect.that("plum tree").to_contain("tree").not_to_contain("pear")
+    expect.that({"a": 1}).to_contain("a").not_to_contain("b")
+    expect.that(5).not_to_contain(5)
+    has(failure(() => {
+        expect.that([1, 2]).to_contain(3)
+    }), "expected [1,2] to contain 3")
+    has(failure(() => {
+        expect.that("abc").not_to_contain("b")
+    }), "expected \"abc\" not to contain \"b\"")
+}
+
+branch test_entry_and_length() {
+    expect.that({"name": "Ada", "age": 36}).to_have_entry("age", 36).to_have_length(2)
+    expect.that("héllo").to_have_length(5)
+    expect.that([]).to_be_empty()
+    expect.that("").to_be_empty()
+    expect.that({:}).to_be_empty()
+    has(failure(() => {
+        expect.that({"age": 35}).to_have_entry("age", 36)
+    }), "at $.age: the numbers differ")
+    has(failure(() => {
+        expect.that({"age": 35}).to_have_entry("name", "Ada")
+    }), "expected the key \"name\"")
+    has(failure(() => {
+        expect.that([1]).to_have_entry("a", 1)
+    }), "expected a map with the key \"a\"")
+    has(failure(() => {
+        expect.that([1, 2]).to_have_length(3)
+    }), "expected a length of 3, got 2")
+    has(failure(() => {
+        expect.that(12).to_have_length(2)
+    }), "expected something with a length, got 12")
+    has(failure(() => {
+        expect.that([0]).to_be_empty()
+    }), "expected an empty list")
+}
+
+branch test_strings() {
+    expect.that("plumlang").to_start_with("plum").to_end_with("lang")
+    has(failure(() => {
+        expect.that("plumlang").to_start_with("lang")
+    }), "expected a string starting with \"lang\", got \"plumlang\"")
+    has(failure(() => {
+        expect.that("plumlang").to_end_with("plum")
+    }), "ending with \"plum\"")
+    has(failure(() => {
+        expect.that(3).to_start_with("3")
+    }), "expected a string starting with \"3\", got 3")
+}
+
+branch test_match() {
+    expect.that("order 66 shipped").to_match("\\d+").to_match("^order").not_to_match("^\\d")
+    expect.that("2026-12-13").to_match("^\\d\{4\}-\\d\{2\}-\\d\{2\}$")
+    has(failure(() => {
+        expect.that("abc").to_match("^\\d+$")
+    }), "expected a string matching /^\\d+$/, got \"abc\"")
+    has(failure(() => {
+        expect.that("a1").not_to_match("\\d")
+    }), "not matching /\\d/")
+    plant e = test.throws(() => {
+        expect.that("x").to_match("(")
+    })
+    assert(e is ValueError, "a bad pattern is a ValueError, got {type_of(e)}")
+}
+
+branch test_satisfy() {
+    expect.that(4).to_satisfy((v) => (v.int() ?? 1) % 2 == 0, "is even")
+    has(failure(() => {
+        expect.that(3).to_satisfy((v) => (v.int() ?? 1) % 2 == 0, "is even")
+    }), "expected 3 to satisfy is even")
+}
+
+branch test_to_throw() {
+    plant e = expect.calling(() => {
+        int("x")
+    }).to_throw("ParseError")
+    assert(e is ParseError)
+    expect.calling(() => {
+        throw ValueError("age must be positive")
+    }).to_throw(containing: "positive")
+    expect.calling(() => {
+        throw ValueError("v")
+    }).to_throw("Error")
+}
+
+branch test_to_throw_failures() {
+    has(failure(() => {
+        expect.calling(() => {
+            plant _x = 1
+        }).to_throw("ValueError")
+    }), "expected a ValueError to be thrown, but nothing was thrown")
+    has(failure(() => {
+        expect.calling(() => {
+            plant _x = 1
+        }).to_throw()
+    }), "expected an error to be thrown, but nothing was thrown")
+    has(failure(() => {
+        expect.calling(() => {
+            int("x")
+        }).to_throw("ValueError")
+    }), "expected a ValueError to be thrown, got a ParseError")
+    has(failure(() => {
+        expect.calling(() => {
+            throw ValueError("too small")
+        }, "parse").to_throw(containing: "too big")
+    }), "parse: expected an error whose message contains \"too big\", got a ValueError: \"too small\"")
+}
+
+branch test_not_to_throw() {
+    expect.calling(() => {
+        plant _x = 1
+    }).not_to_throw()
+    has(failure(() => {
+        expect.calling(() => {
+            throw ValueError("oops")
+        }).not_to_throw()
+    }), "expected nothing to be thrown, got a ValueError: oops")
+}
+
+branch test_fail_and_equal() {
+    has(failure(() => {
+        expect.fail("not yet")
+    }), "not yet")
+    assert(expect.equal([1, {"a": 2}], [1.0, {"a": 2}]))
+    assert(not expect.equal([1], [1, 1]))
+}
+
+branch test_nan_in_messages() {
+    has(failure(() => {
+        expect.that([1.0, 0.0 / 0.0]).to_equal([1.0, 2.0])
+    }), "nan")
+}
