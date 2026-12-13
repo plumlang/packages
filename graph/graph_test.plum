@@ -1,0 +1,286 @@
+seed test
+seed ./graph
+
+branch _sorted_groups(groups: list[list[str]]) -> list[str] => groups.map((g) => g.sorted().join(",")).sorted()
+
+branch _wikipedia_dijkstra() -> graph.Graph {
+    plant g = graph.Graph()
+    g.add_edge("1", "2", 7)
+    g.add_edge("1", "3", 9)
+    g.add_edge("1", "6", 14)
+    g.add_edge("2", "3", 10)
+    g.add_edge("2", "4", 15)
+    g.add_edge("3", "4", 11)
+    g.add_edge("3", "6", 2)
+    g.add_edge("4", "5", 6)
+    g.add_edge("5", "6", 9)
+    return g
+}
+
+branch test_nodes_and_edges_undirected() {
+    plant g = graph.Graph()
+    assert(not g.is_directed())
+    g.add_edge("a", "b", 2.5)
+    g.add_edge("b", "c")
+    assert(g.add_node("d"))
+    assert(not g.add_node("a"))
+    assert(g.nodes() == ["a", "b", "c", "d"])
+    assert(g.node_count() == 4 and g.edge_count() == 2)
+    assert(g.has_edge("b", "a") and g.has_edge("a", "b"))
+    assert(g.weight("b", "a") == 2.5)
+    assert(g.weight("a", "c") == none)
+    assert(g.neighbors("b") == ["a", "c"])
+    assert(g.out_degree("b") == 2 and g.in_degree("b") == 2)
+    plant es = g.edges().map((e) => str(e))
+    assert(es == ["a -> b (2.5)", "b -> c (1.0)"], "{es}")
+}
+
+branch test_nodes_and_edges_directed() {
+    plant g = graph.Graph(directed: good)
+    g.add_edge("a", "b")
+    g.add_edge("c", "b")
+    assert(g.has_edge("a", "b") and not g.has_edge("b", "a"))
+    assert(len(g.neighbors("b")) == 0)
+    assert(g.predecessors("b") == ["a", "c"])
+    assert(g.in_degree("b") == 2 and g.out_degree("a") == 1)
+    assert(g.edge_count() == 2)
+}
+
+branch test_readding_an_edge_changes_its_weight() {
+    plant g = graph.Graph()
+    g.add_edge("a", "b", 1)
+    g.add_edge("b", "a", 4)
+    assert(g.edge_count() == 1)
+    assert(g.weight("a", "b") == 4.0)
+}
+
+branch test_remove_edge_and_node() {
+    plant g = graph.from_edges([["a", "b"], ["b", "c"], ["c", "a"], ["c", "d"]])
+    assert(g.remove_edge("b", "a"))
+    assert(not g.remove_edge("b", "a"))
+    assert(not g.has_edge("a", "b"))
+    assert(g.edge_count() == 3)
+    assert(g.remove_node("c"))
+    assert(not g.remove_node("c"))
+    assert(g.nodes() == ["a", "b", "d"])
+    assert(g.edge_count() == 0)
+    assert(len(g.neighbors("a")) == 0)
+    plant d = graph.from_edges([["x", "y"], ["y", "x"], ["y", "y"]], directed: good)
+    d.remove_node("y")
+    assert(d.edge_count() == 0 and d.nodes() == ["x"])
+    assert(len(d.predecessors("x")) == 0)
+}
+
+branch test_loops() {
+    plant g = graph.Graph()
+    g.add_edge("a", "a")
+    assert(g.edge_count() == 1)
+    assert(g.has_cycle())
+    assert(g.find_cycle() == ["a", "a"])
+    assert(g.remove_edge("a", "a"))
+    assert(g.edge_count() == 0 and not g.has_cycle())
+}
+
+branch test_unknown_node() {
+    plant g = graph.from_edges([["a", "b"]])
+    plant e = test.throws(() => {
+        g.bfs("zz")
+    })
+    assert(e is ValueError and e.message.contains("no node 'zz'"), e.message)
+    plant e2 = test.throws(() => {
+        g.shortest_path("a", "zz")
+    })
+    assert(e2 is ValueError)
+    plant e3 = test.throws(() => {
+        g.neighbors("q")
+    })
+    assert(e3 is ValueError)
+    plant e4 = test.throws(() => {
+        g.cheapest_path("zz", "a")
+    })
+    assert(e4 is ValueError)
+}
+
+branch test_from_edges_bad_pair() {
+    plant e = test.throws(() => {
+        graph.from_edges([["a", "b"], ["c"]])
+    })
+    assert(e is ValueError and e.message.contains("pair 1 has 1"), e.message)
+}
+
+branch test_bfs_and_dfs() {
+    plant g = graph.from_edges([["1", "2"], ["1", "3"], ["2", "4"], ["2", "5"], ["3", "6"], ["5", "7"], ["8", "9"]])
+    assert(g.bfs("1") == ["1", "2", "3", "4", "5", "6", "7"], "{g.bfs("1")}")
+    assert(g.dfs("1") == ["1", "2", "4", "5", "7", "3", "6"], "{g.dfs("1")}")
+    assert(g.bfs("8") == ["8", "9"])
+    plant d = graph.from_edges([["a", "b"], ["b", "c"], ["c", "a"]], directed: good)
+    assert(d.dfs("b") == ["b", "c", "a"])
+    assert(d.bfs("c") == ["c", "a", "b"])
+}
+
+branch test_shortest_path_and_hops() {
+    plant g = graph.from_edges([["a", "b"], ["b", "c"], ["c", "d"], ["a", "e"], ["e", "d"], ["x", "y"]])
+    assert(g.shortest_path("a", "d") == ["a", "e", "d"], "{g.shortest_path("a", "d")}")
+    assert(g.shortest_path("a", "a") == ["a"])
+    assert(g.shortest_path("a", "x") == none)
+    plant h = g.hops("a")
+    assert(h["d"] == 2 and h["c"] == 2 and h["a"] == 0)
+    assert(not ("x" in h))
+    plant d = graph.from_edges([["a", "b"]], directed: good)
+    assert(d.shortest_path("b", "a") == none)
+}
+
+branch test_dijkstra_known_answer() {
+    plant g = _wikipedia_dijkstra()
+    plant p = g.cheapest_path("1", "5")
+    if plant path = p {
+        assert(path.nodes == ["1", "3", "6", "5"], "{path}")
+        assert(path.cost == 20.0)
+        assert(str(path) == "1 -> 3 -> 6 -> 5 (20.0)", str(path))
+    } else {
+        assert(bad, "no path")
+    }
+    plant dist = g.distances("1")
+    assert(dist["1"] == 0.0 and dist["2"] == 7.0 and dist["3"] == 9.0, "{dist}")
+    assert(dist["4"] == 20.0 and dist["5"] == 20.0 and dist["6"] == 11.0, "{dist}")
+}
+
+branch test_dijkstra_directed_unreachable_and_zero_weights() {
+    plant g = graph.Graph(directed: good)
+    g.add_edge("a", "b", 0)
+    g.add_edge("b", "c", 0.5)
+    g.add_edge("a", "c", 3)
+    g.add_node("z")
+    assert(g.cheapest_path("a", "c")?.cost == 0.5)
+    assert(g.cheapest_path("c", "a") == none)
+    assert(g.cheapest_path("a", "z") == none)
+    assert(g.cheapest_path("a", "a")?.nodes == ["a"])
+    assert(len(g.distances("c")) == 1)
+}
+
+branch test_dijkstra_rejects_negative_weights() {
+    plant g = graph.Graph(directed: good)
+    g.add_edge("a", "b", -1)
+    plant e = test.throws(() => {
+        g.cheapest_path("a", "b")
+    })
+    assert(e is ValueError and e.message.contains("a -> b weighs -1.0"), e.message)
+    plant e2 = test.throws(() => {
+        g.distances("a")
+    })
+    assert(e2 is ValueError)
+}
+
+branch test_topological_sort() {
+    plant g = graph.Graph(directed: good)
+    g.add_edge("undershorts", "pants")
+    g.add_edge("undershorts", "shoes")
+    g.add_edge("pants", "shoes")
+    g.add_edge("pants", "belt")
+    g.add_edge("shirt", "belt")
+    g.add_edge("shirt", "tie")
+    g.add_edge("tie", "jacket")
+    g.add_edge("belt", "jacket")
+    g.add_edge("socks", "shoes")
+    g.add_node("watch")
+    plant order = g.topological_sort()
+    assert(len(order) == 9)
+    for e in g.edges() {
+        assert((order.index_of(e.from) ?? 99) < (order.index_of(e.to) ?? -1), "{e} out of order in {order}")
+    }
+    assert(order == ["undershorts", "shirt", "socks", "watch", "pants", "tie", "shoes", "belt", "jacket"], "{order}")
+}
+
+branch test_topological_sort_errors() {
+    plant cyclic = graph.from_edges([["a", "b"], ["b", "c"], ["c", "a"], ["x", "a"]], directed: good)
+    plant e = test.throws(() => {
+        cyclic.topological_sort()
+    })
+    assert(e is ValueError and e.message.contains("cycle: a -> b -> c -> a"), e.message)
+    plant und = graph.from_edges([["a", "b"]])
+    plant e2 = test.throws(() => {
+        und.topological_sort()
+    })
+    assert(e2 is ValueError and e2.message.contains("directed"))
+    assert(len(graph.Graph(directed: good).topological_sort()) == 0)
+}
+
+branch test_cycles_directed() {
+    assert(not graph.from_edges([["a", "b"], ["a", "c"], ["b", "d"], ["c", "d"]], directed: good).has_cycle())
+    plant g = graph.from_edges([["a", "b"], ["b", "c"], ["c", "d"], ["d", "b"]], directed: good)
+    assert(g.find_cycle() == ["b", "c", "d", "b"], "{g.find_cycle()}")
+    plant two = graph.from_edges([["a", "b"], ["b", "a"]], directed: good)
+    assert(two.find_cycle() == ["a", "b", "a"])
+}
+
+branch test_cycles_undirected() {
+    assert(not graph.from_edges([["a", "b"]]).has_cycle(), "one edge is not a cycle")
+    assert(not graph.from_edges([["a", "b"], ["b", "c"], ["c", "d"], ["b", "e"]]).has_cycle(), "a tree")
+    plant g = graph.from_edges([["a", "b"], ["b", "c"], ["c", "d"], ["d", "b"]])
+    plant c = g.find_cycle() ?? []
+    assert(c == ["b", "c", "d", "b"], "{c}")
+    assert(not graph.Graph().has_cycle())
+}
+
+branch test_components() {
+    plant g = graph.from_edges([["a", "b"], ["c", "d"], ["d", "e"]])
+    g.add_node("f")
+    assert(g.components() == [["a", "b"], ["c", "d", "e"], ["f"]], "{g.components()}")
+    assert(not g.is_connected())
+    assert(graph.from_edges([["a", "b"], ["b", "c"]]).is_connected())
+    assert(graph.Graph().is_connected())
+    plant d = graph.from_edges([["a", "b"], ["c", "b"]], directed: good)
+    assert(d.components() == [["a", "b", "c"]], "weakly connected: {d.components()}")
+}
+
+branch test_strongly_connected_known_answer() {
+    plant g = graph.from_edges([["a", "b"], ["b", "c"], ["b", "e"], ["b", "f"], ["c", "d"], ["c", "g"], ["d", "c"], ["d", "h"], ["e", "a"], ["e", "f"], ["f", "g"], ["g", "f"], ["h", "d"], ["h", "g"]], directed: good)
+    plant groups = _sorted_groups(g.strongly_connected())
+    assert(groups == ["a,b,e", "c,d,h", "f,g"], "{groups}")
+    plant dag = graph.from_edges([["a", "b"], ["b", "c"]], directed: good)
+    assert(len(dag.strongly_connected()) == 3)
+    plant und = graph.from_edges([["a", "b"], ["c", "d"]])
+    assert(len(und.strongly_connected()) == 2)
+}
+
+branch test_reversed() {
+    plant g = graph.Graph(directed: good)
+    g.add_edge("a", "b", 2)
+    g.add_node("c")
+    plant r = g.reversed()
+    assert(r.has_edge("b", "a") and not r.has_edge("a", "b"))
+    assert(r.weight("b", "a") == 2.0)
+    assert(r.has_node("c"))
+    assert(g.has_edge("a", "b"), "the original is unchanged")
+}
+
+branch test_to_dot() {
+    plant g = graph.Graph(directed: good)
+    g.add_edge("a", "b")
+    g.add_edge("b", "say \"hi\"", 2.5)
+    g.add_node("lonely")
+    plant want = "digraph \"G\" \{\n  \"lonely\";\n  \"a\" -> \"b\";\n  \"b\" -> \"say \\\"hi\\\"\" [label=\"2.5\"];\n\}\n"
+    assert(g.to_dot() == want, g.to_dot())
+    plant u = graph.from_edges([["x", "y"]])
+    assert(u.to_dot("U").starts_with("graph \"U\" \{\n  \"x\" -- \"y\";"), u.to_dot("U"))
+}
+
+branch test_to_str() {
+    assert(str(graph.from_edges([["a", "b"]], directed: good)) == "Graph(directed, 2 nodes, 1 edges)")
+}
+
+branch test_larger_graph() {
+    plant g = graph.Graph(directed: good)
+    for i in 0..2000 {
+        g.add_edge("n{i}", "n{i + 1}", 1)
+        if i % 10 == 0 {
+            g.add_edge("n{i}", "n{i + 10}", 5)
+        }
+    }
+    assert(len(g.topological_sort()) == 2001)
+    assert(g.cheapest_path("n0", "n2000")?.cost == 1000.0)
+    assert(len(g.shortest_path("n0", "n2000") ?? []) == 201)
+    assert(len(g.strongly_connected()) == 2001)
+    assert(not g.has_cycle())
+    assert(len(g.dfs("n0")) == 2001)
+}

@@ -1,0 +1,183 @@
+seed test
+seed ./lru_cache
+
+branch test_put_and_get() {
+    plant c = lru_cache.LruCache(3)
+    c.put("a", 1)
+    c.put("b", "two")
+    c.put("c", [1, 2])
+    assert(c.get_int("a") == 1)
+    assert(c.get_str("b") == "two")
+    assert(c.get("c")?.len() == 2)
+    assert(c.len() == 3 and c.capacity() == 3)
+}
+
+branch test_evicts_least_recently_used() {
+    plant c = lru_cache.LruCache(2)
+    assert(c.put("a", 1) == none)
+    assert(c.put("b", 2) == none)
+    c.get("a")
+    plant gone = c.put("c", 3)
+    assert(gone == "b", "evicted {gone}")
+    assert(not c.contains("b"))
+    assert(c.keys() == ["c", "a"], "{c.keys()}")
+    assert(c.evictions() == 1)
+}
+
+branch test_update_moves_to_front_without_evicting() {
+    plant c = lru_cache.LruCache(2)
+    c.put("a", 1)
+    c.put("b", 2)
+    assert(c.put("a", 10) == none)
+    assert(c.len() == 2)
+    assert(c.keys() == ["a", "b"])
+    assert(c.peek("a")?.int() == 10)
+    assert(c.put("c", 3) == "b")
+}
+
+branch test_capacity_one() {
+    plant c = lru_cache.LruCache(1)
+    c.put("a", 1)
+    assert(c.put("b", 2) == "a")
+    assert(c.keys() == ["b"])
+    assert(c.oldest() == "b" and c.newest() == "b")
+}
+
+branch test_stats() {
+    plant c = lru_cache.LruCache(2)
+    c.put("a", 1)
+    c.get("a")
+    c.get("a")
+    c.get("zz")
+    assert(c.hits() == 2 and c.misses() == 1, "{c}")
+    assert(c.hit_rate() > 0.666 and c.hit_rate() < 0.667)
+    c.reset_stats()
+    assert(c.hits() == 0 and c.misses() == 0 and c.evictions() == 0)
+    assert(c.hit_rate() == 0.0)
+}
+
+branch test_peek_and_contains_change_nothing() {
+    plant c = lru_cache.LruCache(2)
+    c.put("a", 1)
+    c.put("b", 2)
+    assert(c.peek("a")?.int() == 1)
+    assert(c.contains("a"))
+    assert(c.peek("nope") == none)
+    assert(c.hits() == 0 and c.misses() == 0)
+    assert(c.put("c", 3) == "a", "peek must not refresh")
+}
+
+branch test_remove() {
+    plant c = lru_cache.LruCache(3)
+    c.put("a", 1)
+    c.put("b", 2)
+    c.put("c", 3)
+    assert(c.remove("b"))
+    assert(not c.remove("b"))
+    assert(c.keys() == ["c", "a"])
+    assert(c.remove("c"))
+    assert(c.newest() == "a")
+    assert(c.remove("a"))
+    assert(c.len() == 0 and c.oldest() == none and c.newest() == none)
+    c.put("x", 9)
+    assert(c.keys() == ["x"])
+}
+
+branch test_clear_keeps_stats() {
+    plant c = lru_cache.LruCache(2)
+    c.put("a", 1)
+    c.get("a")
+    c.clear()
+    assert(c.len() == 0 and len(c.keys()) == 0)
+    assert(c.hits() == 1)
+    c.put("b", 2)
+    assert(c.keys() == ["b"])
+}
+
+branch test_resize() {
+    plant c = lru_cache.LruCache(4)
+    for k in ["a", "b", "c", "d"] {
+        c.put(k, k)
+    }
+    plant gone = c.resize(2)
+    assert(gone == ["a", "b"], "{gone}")
+    assert(c.keys() == ["d", "c"])
+    assert(c.evictions() == 2)
+    c.resize(10)
+    assert(c.capacity() == 10 and c.len() == 2)
+    plant e = test.throws(() => {
+        c.resize(0)
+    })
+    assert(e is ValueError)
+}
+
+branch test_bad_capacity() {
+    for n in [0, -5] {
+        plant e = test.throws(() => {
+            lru_cache.LruCache(n)
+        })
+        assert(e is ValueError, "{type_of(e)}")
+        assert(e.message.contains("at least 1"), e.message)
+    }
+}
+
+branch test_null_values() {
+    plant c = lru_cache.LruCache(2)
+    c.put("n", none)
+    assert(c.contains("n"))
+    assert(c.get("n") == none)
+    assert(c.hits() == 1)
+}
+
+branch test_get_or_put() {
+    plant c = lru_cache.LruCache(2)
+    plant v = c.get_or_put("sq", () => {
+        return 49
+    })
+    assert(v.int() == 49)
+    plant again = c.get_or_put("sq", () => {
+        return 0
+    })
+    assert(again.int() == 49)
+    assert(c.hits() == 1 and c.misses() == 1)
+}
+
+branch test_typed_getters_wrong_type() {
+    plant c = lru_cache.LruCache(4)
+    c.put("s", "text")
+    c.put("f", 2.5)
+    c.put("b", good)
+    assert(c.get_int("s") == none)
+    assert(c.get_float("f") == 2.5)
+    assert(c.get_bool("b") == good)
+    assert(c.get_str("missing") == none)
+}
+
+branch test_values_order() {
+    plant c = lru_cache.LruCache(3)
+    c.put("a", 1)
+    c.put("b", 2)
+    c.get("a")
+    plant vs = c.values().map((v) => v.int() ?? -1)
+    assert(vs == [1, 2], "{vs}")
+}
+
+branch test_many_operations_stay_consistent() {
+    plant c = lru_cache.LruCache(10)
+    for i in 0..1000 {
+        c.put("k{i % 37}", i)
+        if i % 3 == 0 {
+            c.get("k{i % 11}")
+        }
+    }
+    assert(c.len() == 10)
+    assert(len(c.keys()) == 10)
+    assert(c.newest() == c.keys()[0])
+    assert(c.oldest() == c.keys()[9])
+}
+
+branch test_to_str() {
+    plant c = lru_cache.LruCache(2)
+    c.put("a", 1)
+    assert(str(c) == "LruCache(1/2, hits 0, misses 0, evictions 0)", str(c))
+}

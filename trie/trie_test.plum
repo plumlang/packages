@@ -1,0 +1,153 @@
+seed test
+seed ./trie
+
+branch _sample() -> trie.Trie => trie.from_words(["car", "card", "care", "careful", "cat", "dog", "do"])
+
+branch test_insert_and_contains() {
+    plant t = trie.Trie()
+    assert(t.insert("plum"))
+    assert(not t.insert("plum"), "second insert is not new")
+    assert(t.contains("plum"))
+    assert(not t.contains("plu"), "a prefix is not a word")
+    assert(not t.contains("plums"))
+    assert(t.len() == 1)
+}
+
+branch test_with_prefix_in_order() {
+    plant t = _sample()
+    plant got = t.with_prefix("car")
+    assert(got == ["car", "card", "care", "careful"], "{got}")
+    assert(t.with_prefix("ca", limit: 2) == ["car", "card"])
+    assert(t.with_prefix("d") == ["do", "dog"])
+    assert(len(t.with_prefix("x")) == 0)
+}
+
+branch test_words_sorted() {
+    plant t = trie.from_words(["b", "a", "ab", "ba", "aa"])
+    assert(t.words() == ["a", "aa", "ab", "b", "ba"], "{t.words()}")
+}
+
+branch test_count_and_has_prefix() {
+    plant t = _sample()
+    assert(t.len() == 7)
+    assert(t.count_prefix("car") == 4)
+    assert(t.count_prefix("") == 7)
+    assert(t.count_prefix("z") == 0)
+    assert(t.has_prefix("do"))
+    assert(not t.has_prefix("cow"))
+}
+
+branch test_weights_and_complete() {
+    plant t = trie.Trie()
+    t.insert("apple", weight: 5)
+    t.insert("apricot", weight: 2)
+    t.insert("app")
+    t.insert("app")
+    t.insert("avocado", weight: 2)
+    t.insert("banana", weight: 9)
+    assert(t.weight("app") == 2)
+    assert(t.weight("nope") == 0)
+    plant got = t.complete("a")
+    assert(got == ["apple", "app", "apricot", "avocado"], "{got}")
+    assert(t.complete("a", limit: 2) == ["apple", "app"])
+    assert(t.complete("ap", limit: 1) == ["apple"])
+    assert(len(t.complete("q")) == 0)
+}
+
+branch test_values_and_matches() {
+    plant t = trie.Trie()
+    t.insert("GET", value: "read")
+    t.insert("GEL")
+    t.insert("GET", value: "fetch")
+    assert(t.value("GET") == "fetch")
+    assert(t.value("GEL") == none)
+    assert(t.value("GE") == none)
+    plant ms = t.matches("GE")
+    assert(len(ms) == 2)
+    assert(ms[1].word == "GET" and ms[1].weight == 2 and ms[1].value == "fetch")
+    assert(str(ms[1]) == "GET (2)")
+}
+
+branch test_insert_bad_weight() {
+    plant t = trie.Trie()
+    plant e = test.throws(() => {
+        t.insert("x", weight: 0)
+    })
+    assert(e is ValueError)
+    assert(t.len() == 0)
+}
+
+branch test_remove() {
+    plant t = _sample()
+    assert(t.remove("car"))
+    assert(not t.contains("car"))
+    assert(t.contains("card") and t.contains("careful"))
+    assert(not t.remove("car"))
+    assert(not t.remove("ca"), "a prefix isn't a word")
+    assert(t.remove("careful"))
+    assert(t.with_prefix("car") == ["card", "care"])
+    assert(t.remove("dog"))
+    assert(t.with_prefix("d") == ["do"])
+    assert(t.remove("do"))
+    assert(not t.has_prefix("d"))
+    assert(t.len() == 3)
+    plant again = trie.Trie()
+    again.insert("x", value: "v", weight: 4)
+    again.remove("x")
+    again.insert("x")
+    assert(again.weight("x") == 1 and again.value("x") == none)
+}
+
+branch test_empty_word() {
+    plant t = trie.Trie()
+    assert(not t.contains(""))
+    assert(not t.has_prefix(""))
+    assert(t.is_empty())
+    t.insert("")
+    assert(t.contains(""))
+    assert(t.len() == 1)
+    assert(t.words() == [""])
+    assert(t.remove(""))
+    assert(t.is_empty())
+}
+
+branch test_longest_prefix_of() {
+    plant t = trie.from_words(["he", "hell", "hello world", "a"])
+    assert(t.longest_prefix_of("hello") == "hell")
+    assert(t.longest_prefix_of("help") == "he")
+    assert(t.longest_prefix_of("xyz") == none)
+    assert(t.longest_prefix_of("") == none)
+    assert(t.prefixes_of("hello world!") == ["he", "hell", "hello world"])
+    assert(len(t.prefixes_of("b")) == 0)
+}
+
+branch test_common_prefix() {
+    assert(trie.from_words(["interview", "internet", "internal"]).common_prefix() == "inter")
+    assert(trie.from_words(["inter", "internet"]).common_prefix() == "inter")
+    assert(trie.from_words(["a", "b"]).common_prefix() == "")
+    assert(trie.Trie().common_prefix() == "")
+}
+
+branch test_unicode() {
+    plant t = trie.from_words(["café", "cafés", "caña", "日本", "日本語"])
+    assert(t.with_prefix("caf") == ["café", "cafés"])
+    assert(t.with_prefix("日") == ["日本", "日本語"])
+    assert(t.count_prefix("ca") == 3)
+}
+
+branch test_clear_and_to_str() {
+    plant t = _sample()
+    assert(str(t) == "Trie(7 words)")
+    t.clear()
+    assert(t.is_empty() and len(t.words()) == 0)
+}
+
+branch test_many_words() {
+    plant t = trie.Trie()
+    for i in 0..2000 {
+        t.insert("w{i}")
+    }
+    assert(t.len() == 2000)
+    assert(t.count_prefix("w1") == 1111)
+    assert(t.with_prefix("w199") == ["w199", "w1990", "w1991", "w1992", "w1993", "w1994", "w1995", "w1996", "w1997", "w1998", "w1999"])
+}

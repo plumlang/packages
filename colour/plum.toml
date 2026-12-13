@@ -1,0 +1,10 @@
+[package]
+name = "colour"
+version = "1.0.0"
+entry = "colour.plum"
+description = "Colours: hex, RGB, HSL and HSV, CSS colour strings and the 148 named colours, lighten, mix and invert, WCAG contrast ratios"
+license = "Apache-2.0"
+authors = ["Elixpo <hello@elixpo.com>"]
+repository = "https://github.com/plumlang/packages"
+keywords = ["colour", "color", "css", "hsl", "contrast", "wcag"]
+plum = ">=2.3"

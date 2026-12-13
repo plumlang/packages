@@ -1,0 +1,597 @@
+## colour: colours as RGB, hex, HSL and HSV; CSS colour strings and the
+## 148 named colours; lightening, mixing and other adjustments; and WCAG
+## contrast ratios.
+##
+## ```plum
+## seed colour
+## plant c = colour.parse("rebeccapurple")
+## drop(c.hex(), c.css_hsl())                # #663399 hsl(270, 50%, 40%)
+## drop(colour.contrast(colour.parse("#777"), colour.parse("white")))
+## ```
+##
+## Hue is in degrees, from 0 up to 360; saturation, lightness, value and
+## alpha go from 0 to 1.
+
+seed math
+seed ./css_names
+
+root _HEX = "0123456789abcdef"
+
+# ---- the colour --------------------------------------------------------------
+
+## A colour in sRGB: red, green and blue from 0 to 255, and alpha (opacity)
+## from 0 (transparent) to 1 (opaque, the default). Making one with a
+## channel out of range throws a `ValueError`. Two colours are `==` when
+## their channels and alpha are equal.
+tree Colour {
+    r: int
+    g: int
+    b: int
+    a: float = 1.0
+
+    branch init(r: int, g: int, b: int, a: float = 1.0) {
+        self.r = r
+        self.g = g
+        self.b = b
+        self.a = a
+        for v in [r, g, b] {
+            if v < 0 or v > 255 {
+                throw ValueError("colour: {v} is out of range: red, green and blue are from 0 to 255")
+            }
+        }
+        if not (a >= 0.0 and a <= 1.0) {
+            throw ValueError("colour: alpha {a} is out of range 0 to 1")
+        }
+    }
+
+    ## Are both colours the same, alpha included?
+    branch equals(other: Colour) -> bool => self.r == other.r and self.g == other.g and self.b == other.b and self.a == other.a
+
+    ## The colour as `hex()` writes it, for printing.
+    branch to_str() -> str => self.hex()
+
+    ## `#rrggbb` in small letters, or `#rrggbbaa` when the colour is not
+    ## opaque.
+    branch hex() -> str {
+        plant out = "#" + _byte_hex(self.r) + _byte_hex(self.g) + _byte_hex(self.b)
+        if self.a < 1.0 {
+            out += _byte_hex(_round(self.a * 255.0))
+        }
+        return out
+    }
+
+    ## `rgb(r, g, b)`, or `rgba(r, g, b, a)` when not opaque.
+    branch css_rgb() -> str {
+        if self.a < 1.0 {
+            return "rgba({self.r}, {self.g}, {self.b}, {_num(self.a, 3)})"
+        }
+        return "rgb({self.r}, {self.g}, {self.b})"
+    }
+
+    ## `hsl(h, s%, l%)`, or `hsla(h, s%, l%, a)` when not opaque, rounded
+    ## to one decimal.
+    branch css_hsl() -> str {
+        plant c = self.hsl()
+        plant body = "{_num(c.h, 1)}, {_num(c.s * 100.0, 1)}%, {_num(c.l * 100.0, 1)}%"
+        if self.a < 1.0 {
+            return "hsla({body}, {_num(self.a, 3)})"
+        }
+        return "hsl({body})"
+    }
+
+    ## The colour as hue, saturation and lightness.
+    branch hsl() -> Hsl {
+        plant r = float(self.r) / 255.0
+        plant g = float(self.g) / 255.0
+        plant b = float(self.b) / 255.0
+        plant high = math.max(r, math.max(g, b))
+        plant low = math.min(r, math.min(g, b))
+        plant l = (high + low) / 2.0
+        plant d = high - low
+        if d == 0.0 {
+            return Hsl(0.0, 0.0, l, self.a)
+        }
+        plant s = if l > 0.5 { d / (2.0 - high - low) } else { d / (high + low) }
+        return Hsl(_hue(r, g, b, high, d), s, l, self.a)
+    }
+
+    ## The colour as hue, saturation and value (brightness).
+    branch hsv() -> Hsv {
+        plant r = float(self.r) / 255.0
+        plant g = float(self.g) / 255.0
+        plant b = float(self.b) / 255.0
+        plant high = math.max(r, math.max(g, b))
+        plant low = math.min(r, math.min(g, b))
+        plant d = high - low
+        if d == 0.0 {
+            return Hsv(0.0, 0.0, high, self.a)
+        }
+        return Hsv(_hue(r, g, b, high, d), d / high, high, self.a)
+    }
+
+    ## The same colour with another alpha, from 0 to 1.
+    branch with_alpha(a: float) -> Colour => Colour(self.r, self.g, self.b, a)
+
+    ## Lighter by `amount` (0 to 1) of lightness, as Sass's `lighten`:
+    ## `lighten(0.1)` raises lightness 40% to 50%.
+    branch lighten(amount: float) -> Colour {
+        plant c = self.hsl()
+        return from_hsl(c.h, c.s, _clamp(c.l + amount), self.a)
+    }
+
+    ## Darker by `amount` (0 to 1) of lightness.
+    branch darken(amount: float) -> Colour => self.lighten(-amount)
+
+    ## More saturated by `amount` (0 to 1).
+    branch saturate(amount: float) -> Colour {
+        plant c = self.hsl()
+        return from_hsl(c.h, _clamp(c.s + amount), c.l, self.a)
+    }
+
+    ## Less saturated by `amount` (0 to 1).
+    branch desaturate(amount: float) -> Colour => self.saturate(-amount)
+
+    ## The hue turned by `degrees` around the colour wheel (negative turns
+    ## back); 180 gives the complement.
+    branch rotate(degrees: float) -> Colour {
+        plant c = self.hsl()
+        return from_hsl(c.h + degrees, c.s, c.l, self.a)
+    }
+
+    ## The opposite colour on the colour wheel: `rotate(180)`.
+    branch complement() -> Colour => self.rotate(180.0)
+
+    ## Each channel replaced by 255 minus it; alpha is kept.
+    branch invert() -> Colour => Colour(255 - self.r, 255 - self.g, 255 - self.b, self.a)
+
+    ## A grey of the same brightness, from the Rec. 709 luma weights
+    ## (0.2126 red, 0.7152 green, 0.0722 blue) on the channels.
+    branch greyscale() -> Colour {
+        plant y = _round(0.2126 * float(self.r) + 0.7152 * float(self.g) + 0.0722 * float(self.b))
+        return Colour(y, y, y, self.a)
+    }
+
+    ## The relative luminance of WCAG 2: 0 for black to 1 for white.
+    ## Alpha is ignored.
+    branch luminance() -> float => 0.2126 * _linear(self.r) + 0.7152 * _linear(self.g) + 0.0722 * _linear(self.b)
+
+    ## Is the colour dark, so that white text reads better on it than black?
+    branch is_dark() -> bool => contrast(self, Colour(255, 255, 255)) > contrast(self, Colour(0, 0, 0))
+}
+
+## A colour as hue (degrees, 0 up to 360), saturation, lightness and alpha
+## (each 0 to 1), as CSS `hsl()` writes them.
+tree Hsl {
+    h: float
+    s: float
+    l: float
+    a: float = 1.0
+
+    ## The colour in RGB.
+    branch to_colour() -> Colour => from_hsl(self.h, self.s, self.l, self.a)
+
+    ## `hsl(h, s, l, a)` with the numbers as they are, for printing.
+    branch to_str() -> str => "hsl({self.h}, {self.s}, {self.l}, {self.a})"
+}
+
+## A colour as hue (degrees, 0 up to 360), saturation, value and alpha
+## (each 0 to 1), as colour pickers often show them (also called HSB).
+tree Hsv {
+    h: float
+    s: float
+    v: float
+    a: float = 1.0
+
+    ## The colour in RGB.
+    branch to_colour() -> Colour => from_hsv(self.h, self.s, self.v, self.a)
+
+    ## `hsv(h, s, v, a)` with the numbers as they are, for printing.
+    branch to_str() -> str => "hsv({self.h}, {self.s}, {self.v}, {self.a})"
+}
+
+# ---- helpers -------------------------------------------------------------------
+
+branch _round(x: float) -> int => int(math.round(x))
+
+branch _clamp(x: float) -> float => math.clamp(x, 0.0, 1.0)
+
+branch _byte_hex(v: int) -> str {
+    plant digits = _HEX.chars()
+    return digits[v // 16] + digits[v % 16]
+}
+
+# A number with at most `digits` decimals, without trailing zeros.
+branch _num(x: float, digits: int) -> str {
+    plant text = str(math.round(x, digits))
+    if text.ends_with(".0") {
+        return text[0..len(text) - 2]
+    }
+    return text
+}
+
+branch _hue(r: float, g: float, b: float, high: float, d: float) -> float {
+    plant h = 0.0
+    if high == r {
+        h = (g - b) / d
+        if h < 0.0 {
+            h += 6.0
+        }
+    } else if high == g {
+        h = (b - r) / d + 2.0
+    } else {
+        h = (r - g) / d + 4.0
+    }
+    return h * 60.0
+}
+
+branch _wrap_hue(h: float) -> float {
+    plant x = h - 360.0 * float(math.floor(h / 360.0))
+    if x >= 360.0 {
+        return 0.0
+    }
+    return x
+}
+
+branch _linear(v: int) -> float {
+    plant c = float(v) / 255.0
+    if c <= 0.04045 {
+        return c / 12.92
+    }
+    return ((c + 0.055) / 1.055) ** 2.4
+}
+
+branch _unit(x: float, what: str, where: str) {
+    if not (x >= 0.0 and x <= 1.0) {
+        throw ValueError("{where}: {what} {x} is out of range 0 to 1")
+    }
+}
+
+# ---- making colours --------------------------------------------------------------
+
+## A colour from red, green and blue (0 to 255) and alpha (0 to 1); the
+## same as `Colour(r, g, b, a)`.
+branch rgb(r: int, g: int, b: int, a: float = 1.0) -> Colour => Colour(r, g, b, a)
+
+## A colour from hue (degrees; any number, read around the wheel),
+## saturation, lightness and alpha (0 to 1; `ValueError` outside).
+branch from_hsl(h: float, s: float, l: float, a: float = 1.0) -> Colour {
+    _unit(s, "saturation", "colour.from_hsl")
+    _unit(l, "lightness", "colour.from_hsl")
+    plant c = (1.0 - math.abs(2.0 * l - 1.0)) * s
+    return _from_chroma(_wrap_hue(h), c, l - c / 2.0, a)
+}
+
+## A colour from hue (degrees; any number, read around the wheel),
+## saturation, value and alpha (0 to 1; `ValueError` outside).
+branch from_hsv(h: float, s: float, v: float, a: float = 1.0) -> Colour {
+    _unit(s, "saturation", "colour.from_hsv")
+    _unit(v, "value", "colour.from_hsv")
+    plant c = v * s
+    return _from_chroma(_wrap_hue(h), c, v - c, a)
+}
+
+branch _from_chroma(h: float, c: float, m: float, a: float) -> Colour {
+    plant hp = h / 60.0
+    plant x = c * (1.0 - math.abs(hp - 2.0 * float(math.floor(hp / 2.0)) - 1.0))
+    plant r = 0.0
+    plant g = 0.0
+    plant b = 0.0
+    if hp < 1.0 {
+        r = c
+        g = x
+    } else if hp < 2.0 {
+        r = x
+        g = c
+    } else if hp < 3.0 {
+        g = c
+        b = x
+    } else if hp < 4.0 {
+        g = x
+        b = c
+    } else if hp < 5.0 {
+        r = x
+        b = c
+    } else {
+        r = c
+        b = x
+    }
+    return Colour(_round((r + m) * 255.0), _round((g + m) * 255.0), _round((b + m) * 255.0), a)
+}
+
+# ---- names ------------------------------------------------------------------------
+
+branch _table() -> map[str, str] {
+    plant out: map[str, str] = {:}
+    for line in css_names.table().lines() {
+        plant parts = line.trim().split(" ")
+        if len(parts) == 2 {
+            out[parts[0]] = parts[1]
+        }
+    }
+    return out
+}
+
+## The CSS named colour (case ignored, `grey` and `gray` both), or `none`.
+## `transparent` is black with alpha 0.
+branch named(name: str) -> Colour? {
+    plant key = name.trim().lower()
+    if key == "transparent" {
+        return Colour(0, 0, 0, 0.0)
+    }
+    if plant h = _table().get(key) {
+        return _parse_hex(h, "colour.named")
+    }
+    return none
+}
+
+## The names of the 148 CSS named colours, in alphabetical order.
+branch names() -> list[str] => _table().keys()
+
+## The CSS name of `c`, if it has one exactly (alpha ignored), else `none`.
+## Where two names share a colour (`aqua` and `cyan`), the first in
+## alphabetical order.
+branch name_of(c: Colour) -> str? {
+    plant h = c.with_alpha(1.0).hex()[1..7]
+    for name, value in _table() {
+        if value == h {
+            return name
+        }
+    }
+    return none
+}
+
+## The CSS named colour nearest to `c` by `distance`; alpha is ignored.
+## Ties go to the first name in alphabetical order.
+branch nearest_name(c: Colour) -> str {
+    plant best = ""
+    plant best_distance = math.INF
+    for name, value in _table() {
+        plant d = distance(c, _parse_hex(value, "colour.nearest_name"))
+        if d < best_distance {
+            best = name
+            best_distance = d
+        }
+    }
+    return best
+}
+
+# ---- parsing ------------------------------------------------------------------------
+
+branch _hex_value(ch: str) -> int => _HEX.find(ch.lower()) ?? -1
+
+branch _parse_hex(text: str, where: str) -> Colour {
+    plant digits = text.chars()
+    plant values: list[int] = []
+    for ch in digits {
+        plant v = _hex_value(ch)
+        if v < 0 {
+            throw ValueError("{where}: '#{text}' has '{ch}', which is not a hex digit")
+        }
+        values.push(v)
+    }
+    plant n = len(values)
+    if n == 3 or n == 4 {
+        plant a = if n == 4 { float(values[3] * 17) / 255.0 } else { 1.0 }
+        return Colour(values[0] * 17, values[1] * 17, values[2] * 17, a)
+    }
+    if n == 6 or n == 8 {
+        plant a = if n == 8 { float(values[6] * 16 + values[7]) / 255.0 } else { 1.0 }
+        return Colour(values[0] * 16 + values[1], values[2] * 16 + values[3], values[4] * 16 + values[5], a)
+    }
+    throw ValueError("{where}: '#{text}' has {n} hex digits; a hex colour has 3, 4, 6 or 8")
+}
+
+# The arguments of a CSS function: commas or spaces between them, and an
+# optional "/ alpha" at the end. The alpha (if any) is the last item and
+# `slash` tells whether it came after "/".
+tree _Args {
+    items: list[str]
+    slash: bool
+}
+
+branch _split_args(inside: str, where: str, text: str) -> _Args {
+    plant body = inside
+    plant alpha = ""
+    plant slash = bad
+    if plant at = inside.find("/") {
+        body = inside[0..at]
+        alpha = inside[at + 1..len(inside)].trim()
+        slash = good
+        if alpha == "" {
+            throw ValueError("{where}: '{text}' has nothing after '/'")
+        }
+    }
+    plant items: list[str] = []
+    for part in body.replace(",", " , ").split() {
+        if part != "," {
+            items.push(part)
+        }
+    }
+    if slash {
+        items.push(alpha)
+    }
+    return _Args(items, slash)
+}
+
+branch _number(text: str, where: str, whole: str) -> float {
+    plant n = try float(text)
+    if plant v = n {
+        if math.is_finite(v) {
+            return v
+        }
+    }
+    throw ValueError("{where}: '{text}' in '{whole}' is not a number")
+}
+
+# A channel 0 to 255 from "128" or "50%"; out of range is clamped, as CSS does.
+branch _channel(text: str, where: str, whole: str) -> int {
+    if text.ends_with("%") {
+        plant p = _number(text[0..len(text) - 1], where, whole)
+        return _round(math.clamp(p, 0.0, 100.0) / 100.0 * 255.0)
+    }
+    return _round(math.clamp(_number(text, where, whole), 0.0, 255.0))
+}
+
+# Alpha 0 to 1 from "0.5" or "50%", clamped.
+branch _alpha(text: str, where: str, whole: str) -> float {
+    if text.ends_with("%") {
+        return math.clamp(_number(text[0..len(text) - 1], where, whole) / 100.0, 0.0, 1.0)
+    }
+    return math.clamp(_number(text, where, whole), 0.0, 1.0)
+}
+
+# A fraction 0 to 1 from "50%" (or "50", as some writers leave the % out).
+branch _percent(text: str, where: str, whole: str) -> float {
+    plant t = if text.ends_with("%") { text[0..len(text) - 1] } else { text }
+    return math.clamp(_number(t, where, whole) / 100.0, 0.0, 1.0)
+}
+
+# A hue in degrees from "120", "120deg", "0.5turn", "3.14rad" or "200grad".
+branch _angle(text: str, where: str, whole: str) -> float {
+    if text.ends_with("deg") {
+        return _number(text[0..len(text) - 3], where, whole)
+    }
+    if text.ends_with("turn") {
+        return _number(text[0..len(text) - 4], where, whole) * 360.0
+    }
+    if text.ends_with("grad") {
+        return _number(text[0..len(text) - 4], where, whole) * 0.9
+    }
+    if text.ends_with("rad") {
+        return _number(text[0..len(text) - 3], where, whole) * 180.0 / math.PI
+    }
+    return _number(text, where, whole)
+}
+
+## A colour from CSS text: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` (the
+## `#` may be left out), `rgb()` / `rgba()` with numbers or percentages,
+## `hsl()` / `hsla()` with a hue in `deg`, `turn`, `rad` or `grad`, in the
+## comma or the space form with `/ alpha`, a named colour, or
+## `transparent`. Case and surrounding spaces are ignored. Throws a
+## `ValueError` saying what is wrong.
+branch parse(text: str) -> Colour {
+    plant where = "colour.parse"
+    plant t = text.trim().lower()
+    if t == "" {
+        throw ValueError("{where}: the text is empty")
+    }
+    if t.starts_with("#") {
+        return _parse_hex(t[1..len(t)], where)
+    }
+    if plant c = named(t) {
+        return c
+    }
+    if plant open = t.find("(") {
+        if not t.ends_with(")") {
+            throw ValueError("{where}: '{text}' has no closing ')'")
+        }
+        plant fn = t[0..open].trim()
+        plant args = _split_args(t[open + 1..len(t) - 1], where, text)
+        plant n = len(args.items)
+        if n != 3 and n != 4 {
+            throw ValueError("{where}: '{text}' has {n} values; {fn}() takes 3, or 4 with alpha")
+        }
+        if args.slash and n != 4 {
+            throw ValueError("{where}: '{text}' needs 3 values before '/'")
+        }
+        plant a = if n == 4 { _alpha(args.items[3], where, text) } else { 1.0 }
+        if fn == "rgb" or fn == "rgba" {
+            return Colour(_channel(args.items[0], where, text), _channel(args.items[1], where, text), _channel(args.items[2], where, text), a)
+        }
+        if fn == "hsl" or fn == "hsla" {
+            return from_hsl(_angle(args.items[0], where, text), _percent(args.items[1], where, text), _percent(args.items[2], where, text), a)
+        }
+        throw ValueError("{where}: '{fn}()' is not a colour function this reads (rgb, rgba, hsl, hsla)")
+    }
+    plant bare = t.chars().all((ch) => _hex_value(ch) >= 0)
+    plant size = len(t)
+    if bare and (size == 3 or size == 4 or size == 6 or size == 8) {
+        return _parse_hex(t, where)
+    }
+    throw ValueError("{where}: '{text}' is not a colour: not hex, rgb(), hsl() or a CSS name")
+}
+
+## Would `parse` accept `text`?
+branch is_valid(text: str) -> bool {
+    try {
+        parse(text)
+    } catch e: ValueError {
+        return bad
+    }
+    return good
+}
+
+# ---- comparing and combining ----------------------------------------------------------
+
+## The WCAG 2 contrast ratio of two colours, from 1 (the same) to 21
+## (black and white). Alpha is ignored. Order doesn't matter.
+branch contrast(a: Colour, b: Colour) -> float {
+    plant la = a.luminance()
+    plant lb = b.luminance()
+    plant light = math.max(la, lb)
+    plant dark = math.min(la, lb)
+    return (light + 0.05) / (dark + 0.05)
+}
+
+## Does text in `fg` on `bg` meet WCAG 2 at `level` "AA" (ratio 4.5, or 3
+## for `large` text) or "AAA" (7, or 4.5 for large)? Throws a `ValueError`
+## for another level.
+branch readable(fg: Colour, bg: Colour, level: str = "AA", large: bool = bad) -> bool {
+    plant need = 0.0
+    if level == "AA" {
+        need = if large { 3.0 } else { 4.5 }
+    } else if level == "AAA" {
+        need = if large { 4.5 } else { 7.0 }
+    } else {
+        throw ValueError("colour.readable: level is \"AA\" or \"AAA\", not \"{level}\"")
+    }
+    return contrast(fg, bg) >= need
+}
+
+## Black or white, whichever has more contrast on `bg`: a text colour.
+branch text_on(bg: Colour) -> Colour {
+    if bg.is_dark() {
+        return Colour(255, 255, 255)
+    }
+    return Colour(0, 0, 0)
+}
+
+## `a` and `b` mixed: `amount` is how much of `b`, from 0 (all `a`) to 1
+## (all `b`); 0.5, the default, is halfway. Each channel and alpha are
+## mixed in a straight line in sRGB, as Sass's `mix` does for opaque
+## colours.
+branch mix(a: Colour, b: Colour, amount: float = 0.5) -> Colour {
+    _unit(amount, "amount", "colour.mix")
+    plant keep = 1.0 - amount
+    return Colour(_round(float(a.r) * keep + float(b.r) * amount), _round(float(a.g) * keep + float(b.g) * amount), _round(float(a.b) * keep + float(b.b) * amount), a.a * keep + b.a * amount)
+}
+
+branch _lab(c: Colour) -> list[float] {
+    plant r = _linear(c.r)
+    plant g = _linear(c.g)
+    plant b = _linear(c.b)
+    # sRGB to CIE XYZ (D65), each divided by the D65 white point.
+    plant x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
+    plant y = 0.2126729 * r + 0.7151522 * g + 0.072175 * b
+    plant z = (0.0193339 * r + 0.119192 * g + 0.9503041 * b) / 1.08883
+    plant fx = _lab_f(x)
+    plant fy = _lab_f(y)
+    plant fz = _lab_f(z)
+    return [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+branch _lab_f(t: float) -> float {
+    if t > 216.0 / 24389.0 {
+        return t ** (1.0 / 3.0)
+    }
+    return (24389.0 / 27.0 * t + 16.0) / 116.0
+}
+
+## How different two colours look: the CIE76 colour difference (Delta E,
+## the straight-line distance in CIELAB). 0 is the same; about 2.3 is just
+## noticeable; black to white is 100. Alpha is ignored.
+branch distance(a: Colour, b: Colour) -> float {
+    plant p = _lab(a)
+    plant q = _lab(b)
+    return math.sqrt((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2)
+}

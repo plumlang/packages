@@ -1,0 +1,211 @@
+seed test
+seed math
+seed ./colour
+
+branch near(a: float, b: float, tolerance: float = 0.001) -> bool => math.abs(a - b) <= tolerance
+
+branch test_parse_hex_forms() {
+    assert(colour.parse("#663399") == colour.rgb(102, 51, 153))
+    assert(colour.parse("#FFF") == colour.rgb(255, 255, 255))
+    assert(colour.parse("#f00f") == colour.rgb(255, 0, 0))
+    assert(colour.parse("#ff000080").a == 128.0 / 255.0)
+    assert(colour.parse("#0008").hex() == "#00000088")
+    assert(colour.parse("  663399 ") == colour.rgb(102, 51, 153))
+    assert(colour.parse("abc") == colour.rgb(170, 187, 204))
+}
+
+branch test_parse_rgb_forms() {
+    assert(colour.parse("rgb(255, 128, 0)") == colour.rgb(255, 128, 0))
+    assert(colour.parse("RGB(255 128 0)") == colour.rgb(255, 128, 0))
+    assert(colour.parse("rgba(255, 0, 0, 0.5)") == colour.rgb(255, 0, 0, 0.5))
+    assert(colour.parse("rgb(255 0 0 / 50%)") == colour.rgb(255, 0, 0, 0.5))
+    assert(colour.parse("rgb(100%, 50%, 0%)") == colour.rgb(255, 128, 0))
+    # Out of range is clamped, as CSS does.
+    assert(colour.parse("rgb(300, -5, 0)") == colour.rgb(255, 0, 0))
+}
+
+branch test_parse_hsl_forms() {
+    assert(colour.parse("hsl(270, 50%, 40%)") == colour.rgb(102, 51, 153))
+    assert(colour.parse("hsl(270deg 50% 40%)") == colour.rgb(102, 51, 153))
+    assert(colour.parse("hsl(0.75turn 50% 40% / 0.25)") == colour.rgb(102, 51, 153, 0.25))
+    assert(colour.parse("hsla(120, 100%, 50%, 1)") == colour.rgb(0, 255, 0))
+    assert(colour.parse("hsl(-240, 100%, 50%)") == colour.rgb(0, 255, 0))
+    assert(colour.parse("hsl(200grad, 100%, 50%)") == colour.rgb(0, 255, 255))
+}
+
+branch test_parse_names() {
+    assert(colour.parse("RebeccaPurple") == colour.rgb(102, 51, 153))
+    assert(colour.parse("grey") == colour.parse("gray"))
+    assert(colour.parse("transparent").a == 0.0)
+    assert(len(colour.names()) == 148, "{len(colour.names())}")
+    # Unwrapped first: == between a Colour? and a Colour ignores equals in 2.3.0.
+    plant navy = colour.named("navy") ?? colour.rgb(1, 1, 1)
+    assert(navy == colour.rgb(0, 0, 128))
+    assert(colour.named("no-such-colour") == none)
+    for name in colour.names() {
+        assert(colour.is_valid(name), name)
+    }
+}
+
+branch test_parse_errors() {
+    plant cases: map[str, str] = {"": "empty", "#12345": "5 hex digits", "#ggg": "not a hex digit", "rgb(1, 2)": "2 values", "rgb(1, 2, 3": "no closing", "cmyk(0, 0, 0, 0)": "not a colour function", "rgb(a, 2, 3)": "not a number", "bluish": "not a colour", "rgb(1 2 3 /)": "nothing after", "rgb(1 2 / 3)": "3 values before"}
+    for text, part in cases {
+        plant e = test.throws(() => {
+            colour.parse(text)
+        })
+        assert(e is ValueError, text)
+        assert(e.message.contains(part), "{text}: {e.message}")
+        assert(not colour.is_valid(text), text)
+    }
+}
+
+branch test_constructor_checks_ranges() {
+    for bad_channel in [-1, 256] {
+        plant e = test.throws(() => {
+            colour.rgb(bad_channel, 0, 0)
+        })
+        assert(e is ValueError)
+    }
+    plant e = test.throws(() => {
+        colour.Colour(0, 0, 0, 1.5)
+    })
+    assert(e.message.contains("alpha"), e.message)
+}
+
+branch test_output_strings() {
+    plant c = colour.rgb(102, 51, 153)
+    assert(c.hex() == "#663399")
+    assert(str(c) == "#663399")
+    assert(c.css_rgb() == "rgb(102, 51, 153)")
+    assert(c.css_hsl() == "hsl(270, 50%, 40%)", c.css_hsl())
+    plant half = c.with_alpha(0.5)
+    assert(half.hex() == "#66339980", half.hex())
+    assert(half.css_rgb() == "rgba(102, 51, 153, 0.5)", half.css_rgb())
+    assert(half.css_hsl() == "hsla(270, 50%, 40%, 0.5)", half.css_hsl())
+    assert(colour.parse("coral").css_hsl() == "hsl(16.1, 100%, 65.7%)", colour.parse("coral").css_hsl())
+}
+
+branch test_hsl_and_hsv() {
+    plant c = colour.rgb(102, 51, 153)
+    plant h = c.hsl()
+    assert(near(h.h, 270.0) and near(h.s, 0.5) and near(h.l, 0.4), str(h))
+    plant v = c.hsv()
+    assert(near(v.h, 270.0) and near(v.s, 2.0 / 3.0) and near(v.v, 0.6), str(v))
+    assert(h.to_colour() == c and v.to_colour() == c)
+    assert(colour.from_hsl(210.0, 0.6, 0.5) == colour.rgb(51, 128, 204))
+    assert(colour.from_hsv(0.0, 0.0, 1.0) == colour.rgb(255, 255, 255))
+    plant grey = colour.rgb(128, 128, 128).hsl()
+    assert(grey.h == 0.0 and grey.s == 0.0)
+}
+
+branch test_round_trips_through_hsl_and_hsv() {
+    plant step = 0
+    while step < 256 {
+        for c in [colour.rgb(step, 255 - step, (step * 7) % 256), colour.rgb((step * 13) % 256, step, 40)] {
+            assert(c.hsl().to_colour() == c, "hsl {c}")
+            assert(c.hsv().to_colour() == c, "hsv {c}")
+        }
+        step += 5
+    }
+}
+
+branch test_from_hsl_errors() {
+    plant e = test.throws(() => {
+        colour.from_hsl(0.0, 1.5, 0.5)
+    })
+    assert(e.message.contains("saturation"), e.message)
+    plant v = test.throws(() => {
+        colour.from_hsv(0.0, 0.5, -0.1)
+    })
+    assert(v.message.contains("value"), v.message)
+}
+
+branch test_adjustments() {
+    plant c = colour.rgb(102, 51, 153)
+    # The same as Sass: lighten(#663399, 10%) and darken(#663399, 10%).
+    assert(c.lighten(0.1).hex() == "#8040bf", c.lighten(0.1).hex())
+    assert(c.darken(0.1).hex() == "#4d2673", c.darken(0.1).hex())
+    assert(c.lighten(1.0) == colour.rgb(255, 255, 255))
+    assert(c.darken(1.0) == colour.rgb(0, 0, 0))
+    assert(c.saturate(0.5).hex() == "#6600cc", c.saturate(0.5).hex())
+    assert(c.desaturate(1.0) == colour.rgb(102, 102, 102), str(c.desaturate(1.0)))
+    assert(colour.rgb(255, 0, 0).rotate(120.0) == colour.rgb(0, 255, 0))
+    assert(colour.rgb(255, 0, 0).rotate(-120.0) == colour.rgb(0, 0, 255))
+    assert(colour.rgb(255, 0, 0).complement() == colour.rgb(0, 255, 255))
+    assert(c.invert() == colour.rgb(153, 204, 102))
+    assert(c.with_alpha(0.5).invert().a == 0.5)
+    assert(colour.rgb(255, 0, 0).greyscale() == colour.rgb(54, 54, 54))
+    assert(c.with_alpha(0.3).lighten(0.1).a == 0.3)
+}
+
+branch test_mix() {
+    plant black = colour.rgb(0, 0, 0)
+    plant white = colour.rgb(255, 255, 255)
+    assert(colour.mix(black, white) == colour.rgb(128, 128, 128))
+    assert(colour.mix(black, white, 0.0) == black)
+    assert(colour.mix(black, white, 1.0) == white)
+    assert(colour.mix(colour.rgb(255, 0, 0), colour.rgb(0, 0, 255), 0.25) == colour.rgb(191, 0, 64))
+    assert(colour.mix(black.with_alpha(0.0), black, 0.5).a == 0.5)
+    plant e = test.throws(() => {
+        colour.mix(black, white, 2.0)
+    })
+    assert(e is ValueError)
+}
+
+branch test_luminance_and_contrast() {
+    plant black = colour.rgb(0, 0, 0)
+    plant white = colour.rgb(255, 255, 255)
+    assert(black.luminance() == 0.0)
+    assert(near(white.luminance(), 1.0, 0.000001))
+    assert(near(colour.contrast(black, white), 21.0, 0.000001))
+    assert(near(colour.contrast(white, black), 21.0, 0.000001))
+    assert(colour.contrast(white, white) == 1.0)
+    assert(near(colour.contrast(colour.parse("#777"), white), 4.478))
+    assert(near(colour.contrast(colour.parse("blue"), white), 8.592))
+    assert(near(colour.contrast(colour.parse("red"), white), 3.998))
+}
+
+branch test_readable() {
+    plant white = colour.rgb(255, 255, 255)
+    plant grey = colour.parse("#777")
+    assert(not colour.readable(grey, white))
+    assert(colour.readable(grey, white, large: good))
+    # #666 on white is 5.74: AA, not AAA.
+    assert(colour.readable(colour.parse("#666"), white))
+    assert(not colour.readable(colour.parse("#666"), white, "AAA"))
+    assert(colour.readable(colour.parse("black"), white, "AAA"))
+    plant e = test.throws(() => {
+        colour.readable(grey, white, "A")
+    })
+    assert(e is ValueError)
+}
+
+branch test_text_on_and_is_dark() {
+    assert(colour.text_on(colour.parse("navy")) == colour.rgb(255, 255, 255))
+    assert(colour.text_on(colour.parse("yellow")) == colour.rgb(0, 0, 0))
+    assert(colour.parse("black").is_dark())
+    assert(not colour.parse("white").is_dark())
+}
+
+branch test_names_of_colours() {
+    assert(colour.name_of(colour.rgb(102, 51, 153)) == "rebeccapurple")
+    assert(colour.name_of(colour.rgb(0, 255, 255)) == "aqua")
+    assert(colour.name_of(colour.rgb(128, 128, 128).with_alpha(0.5)) == "gray")
+    assert(colour.name_of(colour.rgb(1, 2, 3)) == none)
+    assert(colour.nearest_name(colour.rgb(250, 0, 1)) == "red")
+    assert(colour.nearest_name(colour.rgb(102, 51, 152)) == "rebeccapurple")
+    assert(colour.nearest_name(colour.rgb(255, 255, 254)) == "white")
+    for name in colour.names() {
+        plant c = colour.parse(name)
+        plant got = colour.nearest_name(c)
+        assert(colour.parse(got) == c, "{name} -> {got}")
+    }
+}
+
+branch test_distance() {
+    plant black = colour.rgb(0, 0, 0)
+    plant white = colour.rgb(255, 255, 255)
+    assert(colour.distance(black, black) == 0.0)
+    assert(near(colour.distance(black, white), 100.0, 0.01), "{colour.distance(black, white)}")
+    assert(near(colour.distance(colour.rgb(255, 0, 0), black), 117.34, 0.05), "{colour.distance(colour.rgb(255, 0, 0), black)}")
+}
